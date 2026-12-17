@@ -264,6 +264,20 @@ void test_pow_guarded() {
     run_case("pow_guarded", t, X, {1.5, 2.0}, false);
 }
 
+// pow with a negative / zero base and an integer exponent (docs/69 section 8): the
+// derivative is no longer 0 there, so finite differences apply. Base is (x0 - c0), the
+// exponent is data (x1), and bit-identity with the scalar k-pass is checked by run_case.
+void test_pow_negative_base_integer_exponent() {
+    Tree t = {variable_node(0), constant_node(0, 1.5), binary_node(BinaryOp::Sub),
+              variable_node(1), binary_node(BinaryOp::Pow)};
+    for (const double y : {2.0, 3.0, -1.0, -2.0, 1.0}) {
+        std::vector<std::vector<double>> X = {{-2.0, y}, {0.3, y}, {4.0, y}};
+        run_case("pow_negbase_int", t, X, {1.5}, true);
+    }
+    for (const double y : {1.0, 2.0, 3.0})
+        run_case("pow_zero_base", t, {{1.5, y}}, {1.5}, true);
+}
+
 // Many constants to exercise tiling past the block width: sum_{i<12} c_i * x_(i%4).
 // k = 12 > kJacobianBlockWidth (8) and > all tested N except 16.
 void test_tiling_large_k() {
@@ -312,6 +326,7 @@ int main() {
     test_erf_sinh_cosh();
     test_pow_standard();
     test_pow_guarded();
+    test_pow_negative_base_integer_exponent();
     test_tiling_large_k();
     test_block_boundary();
 

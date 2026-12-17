@@ -236,11 +236,28 @@ is not a regression signal.
 ## 8. Left undone, deliberately
 
 - **`t^1 → t` in `display_simplify`** (§5). Now sound; not added.
-- **Derivative conventions off the standard branch.** SR.jl differentiates through
-  `safe_pow` with ForwardDiff and would carry a derivative where we carry 0 (for a
-  negative base with an integer exponent, for instance). This is an implementation
-  difference in a place where the value already agrees, and it only steers the constant
-  optimiser. Not changed, and not measured.
+- **Derivative conventions off the standard branch.** *(Fixed; the original reasoning here
+  was wrong.)* This item originally said the `x <= 0` derivative of `safe_pow` being 0 was
+  harmless because "where the value is NaN the candidate is rejected anyway". But the value
+  is **not** NaN for a negative base with an integer exponent, or for `x == 0` with `y >= 0`:
+  it is finite. A finite value with a zero derivative is reachable, and it is fatal for the
+  constant optimiser: for `(x0 - c)^2` with `c` above every `x0` the Jacobian column for `c`
+  is identically zero, so Levenberg-Marquardt never moves it. The three AD paths
+  (`dual.hpp`, `multi_dual.hpp`, `soa_eval.hpp`) now share one helper, `pow_partials`:
+  - `dp/dx = y * x^(y-1)` wherever the value is finite, including `x < 0` with integer `y`
+    (computed with `safe_pow(x, y-1)`) and `x == 0` with `y >= 1` (`y == 1` gives 1, `y > 1`
+    gives 0). It is 0 for `y == 0` (constant), for `x == 0` with `0 < y < 1` (infinite
+    slope, carried as 0 rather than Inf), and wherever the value is NaN.
+  - `dp/dy = p * log(x)` for `x > 0` only. For `x <= 0` it stays **0 by convention**: `log`
+    is undefined there and `safe_pow` is only defined for integer `y`, so the exponent
+    cannot be varied continuously. This is the one place we still differ from ForwardDiff
+    in SR.jl.
+  - The `x > 0` branch is unchanged bit for bit. Search trajectories change only for
+    operator sets containing `pow`/`^` and only where a base is `<= 0`.
+  Tests: central finite differences at negative base (`y = 2, 3, -1, -2`), `x == 0`
+  (`y = 1, 2, 3`) and `x > 0` in `test_dual`, `test_multi_dual`, `test_soa_eval` (the
+  latter two also bit-compare the paths), and an LM fit of `c` in `(x0 - c)^2` from above
+  every `x0` in `test_self_lm_optimizer`.
 - **`sqrt`'s derivative at exactly 0** stays 0 rather than +Inf, unchanged from before.
 - **The other SR.jl protected operators** (`log2`, `log10`, `log1p`, `asin`, `acos`,
   `acosh`, `atanh`) are not implemented in rsymbolic2 at all, so there is nothing to align.

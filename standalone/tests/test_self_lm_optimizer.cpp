@@ -349,6 +349,30 @@ void test_fit_exponential() {
     CHECK(res.loss < 1e-6);
 }
 
+// Fit c in (x0 - c)^x1 (x1 == 2 as data) starting with c ABOVE every x0, so the base is
+// negative at every point. The pow derivative used to be 0 there, leaving the Jacobian
+// column for c all zero and the optimiser stuck at its starting point (docs/69 section 8).
+void test_fit_pow_negative_base() {
+    const double true_c = 1.5;
+    std::vector<std::vector<double>> X;
+    std::vector<double> y;
+    for (int i = 0; i < 10; ++i) {
+        const double x = 0.4 * static_cast<double>(i);  // 0 .. 3.6, all below the start
+        X.push_back({x, 2.0});
+        y.push_back((x - true_c) * (x - true_c));
+    }
+    const Tree tree = {variable_node(0), constant_node(0, 10.0), binary_node(BinaryOp::Sub),
+                       variable_node(1), binary_node(BinaryOp::Pow)};
+    OptimizationProblem problem = make_least_squares_problem(tree, X, y, {10.0});
+
+    SelfLMOptimizer opt;
+    const OptimizationResult res = opt.optimize(problem);
+
+    CHECK(res.success);
+    CHECK(close(res.constants[0], true_c, 1e-4));
+    CHECK(res.loss < 1e-8);
+}
+
 // The analytic (dual) Jacobian and the finite-difference fallback must converge to the
 // same fit, confirming the two Jacobian paths are consistent.
 void test_analytic_vs_numerical_jacobian() {
@@ -386,6 +410,7 @@ int main() {
     test_immediate_stop_returns_valid();
     test_fit_linear_analytic();
     test_fit_exponential();
+    test_fit_pow_negative_base();
     test_jacobian_block_size_invariance();
     test_analytic_vs_numerical_jacobian();
     test_multistart_escapes_local_min();

@@ -268,11 +268,8 @@ inline void soa_jac_binary(BinaryOp op, double* a, const double* b, std::size_t 
                 const double x = av[p];
                 const double y = bv[p];
                 const double pval = rsymbolic::pow(x, y);  // dual.hpp: one definition
-                double dx = 0.0, dy = 0.0;
-                if (x > 0.0) {
-                    dx = y * libm::exp((y - 1.0) * libm::log(x));
-                    dy = pval * libm::log(x);
-                }
+                double dx, dy;
+                rsymbolic::pow_partials(x, y, pval, dx, dy);  // dual.hpp: shared
                 pv[p] = pval; dpdx[p] = dx; dpdy[p] = dy;
             }
             for (int c = 0; c < N; ++c) { double* gc = ag(c); const double* hc = bg(c);
