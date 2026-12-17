@@ -1036,6 +1036,17 @@ function readConfig() {
 function settingError(cfg) {
   for (const id of Object.keys(DEFAULTS)) {
     const el = $(id);
+    if (DEFAULTS[id].int && Number.isFinite(cfg[id]) && !Number.isInteger(cfg[id])) {
+      return `${fieldLabel(id)} must be a whole number (it is ${cfg[id]}).`;
+    }
+    if (el.max) {
+      // The engine rejects an integer outside the int range (or a seed above 2^53) at its own
+      // boundary; this names the field before the run starts.
+      const hi = Number(el.max);
+      if (Number.isFinite(hi) && cfg[id] > hi) {
+        return `${fieldLabel(id)} must be at most ${hi} (it is ${cfg[id]}).`;
+      }
+    }
     if (!el.min) continue;
     const lo = Number(el.min);
     if (!Number.isFinite(lo) || cfg[id] >= lo) continue;
@@ -1482,6 +1493,11 @@ function ensureWorker() {
   if (state.worker) return state.worker;
   const w = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
   w.onmessage = (ev) => {
+    // Sender identity first. terminate() does not discard a message the worker already
+    // posted, so after Stop then a quick Run, the old worker's queued result/progress/error
+    // can still be delivered while body.running is set again for the NEW run, which would
+    // commit it against the new run's state.pending. Only the current worker may speak.
+    if (state.worker !== w) return;
     const msg = ev.data;
     if (msg.type === "ready") return;
     // Nothing but a run produces these, and a run that is over has already had its worker
@@ -1494,6 +1510,7 @@ function ensureWorker() {
     else if (msg.type === "stage") onStage(msg.stage);
   };
   w.onerror = (e) => {
+    if (state.worker !== w) return; // a retired worker's late error says nothing about this run
     if (document.body.classList.contains("running")) {
       onError(e.message || "worker error");
       return;

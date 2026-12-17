@@ -302,6 +302,15 @@ function assert(cond, msg) {
         `${name} = ${bad} is rejected by name (got: ${res && res.error})`);
     }
   }
+  // An integer that does not fit an int used to wrap (4294967297 -> 1); a bad seed was an
+  // undefined-behaviour cast. Both are refused by name.
+  for (const [name, bad] of [["generations", 4294967297], ["generations", 3e9],
+                             ["generations", 1.5], ["population_size", NaN],
+                             ["seed", -1], ["seed", 1e300], ["seed", NaN], ["seed", 0.5]]) {
+    const res = runOpts({ [name]: bad });
+    assert(res && typeof res.error === "string" && res.error.includes(name),
+      `${name} = ${bad} is rejected by name (got: ${res && res.error})`);
+  }
   // NaN/Inf in the data starve a run rather than stopping it: the core gives a non-finite
   // prediction an infinite loss per candidate, so the search runs to completion and reports a
   // loss that looks ordinary. The GUI's intake cannot produce one (a column with a non-finite
@@ -358,6 +367,16 @@ function assert(cond, msg) {
     assert(Math.abs(got - want) <= 1e-14 * Math.max(1, Math.abs(want)),
       `predict.js erf(${x}) = ${got}, expected ${want}`);
   }
+  // Safe-operator edges (dual.hpp, docs/69/77): the engine answers NaN where raw JS answers
+  // -Infinity / Infinity, and exp(log(0)) would otherwise evaluate to a finite 0.
+  const isNaNAt = (s) => Number.isNaN(predict(s, [[0]])[0]);
+  assert(isNaNAt("log(0)") && isNaNAt("log(-1)") && isNaNAt("exp(log(0))"),
+    "predict.js log(x <= 0) is NaN like the engine's safe_log");
+  assert(Math.abs(predict("log(2)", [[0]])[0] - Math.log(2)) === 0, "predict.js log(2) is ln 2");
+  assert(isNaNAt("(0 ^ -1)") && isNaNAt("((-inf) ^ 0.5)") && isNaNAt("((-2) ^ 0.5)"),
+    "predict.js pow follows the engine's safe_pow guards");
+  assert(predict("((-2) ^ 2)", [[0]])[0] === 4 && predict("(0 ^ 0)", [[0]])[0] === 1,
+    "predict.js pow keeps the in-domain results");
   assert(parseExpression("(sinh(x0) + cosh(x0))") !== null,
     "predict.js parses the new unary operators");
 

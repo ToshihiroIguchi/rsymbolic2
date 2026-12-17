@@ -635,16 +635,16 @@
       <div class="modal-body">
         <div class="group-label">Search budget</div>
         <div class="field-grid">
-          <label>Generations<input id="generations" type="number" min="1" value="2800" /></label>
-          <label>Populations<input id="n_populations" type="number" min="1" value="31" /></label>
-          <label>Population size<input id="population_size" type="number" min="1" value="27" /></label>
-          <label>Max nodes<input id="max_nodes" type="number" min="1" value="30" /></label>
-          <label>Seed<input id="seed" type="number" min="0" value="1" /></label>
+          <label>Generations<input id="generations" type="number" min="1" max="2147483647" value="2800" /></label>
+          <label>Populations<input id="n_populations" type="number" min="1" max="2147483647" value="31" /></label>
+          <label>Population size<input id="population_size" type="number" min="1" max="2147483647" value="27" /></label>
+          <label>Max nodes<input id="max_nodes" type="number" min="1" max="2147483647" value="30" /></label>
+          <label>Seed<input id="seed" type="number" min="0" max="9007199254740992" value="1" /></label>
           <label>Timeout (s, 0=off)<input id="timeout_seconds" type="number" min="0" value="0" /></label>
         </div>
         <div class="group-label">PySR parity constants</div>
         <div class="field-grid">
-          <label>Tournament size<input id="tournament_size" type="number" min="1" value="15" /></label>
+          <label>Tournament size<input id="tournament_size" type="number" min="1" max="2147483647" value="15" /></label>
           <label>Tournament p<input id="tournament_selection_p" type="number" step="0.001" value="0.982" /></label>
           <label>Parsimony<input id="parsimony" type="number" step="0.0001" value="0" /></label>
           <label>Adaptive parsimony<input id="adaptive_parsimony_scaling" type="number" step="1" value="1040" /></label>
@@ -654,9 +654,9 @@
           <!-- "Max nodes depth" until it turned up in a validation message and read as a
                field that does not exist. It is the tree DEPTH limit (max_depth); the node
                limit is "Max nodes" under Search budget above. -->
-          <label>Max depth<input id="max_depth" type="number" min="1" value="30" /></label>
+          <label>Max depth<input id="max_depth" type="number" min="1" max="2147483647" value="30" /></label>
           <label>Target loss<input id="target_loss" type="number" step="1e-10" value="1e-10" /></label>
-          <label>Max evals (0=off)<input id="max_evals" type="number" min="0" value="0" /></label>
+          <label>Max evals (0=off)<input id="max_evals" type="number" min="0" max="2147483647" value="0" /></label>
           <label>Warmup maxsize by<input id="warmup_maxsize_by" type="number" step="0.05" min="0" value="0" /></label>
         </div>
         <!-- Batching is PySR's own large-row lever (default off there too), so it is not a
@@ -674,7 +674,7 @@
                title="Score candidates on a fresh random batch of rows each iteration instead of the whole table. Useful on large data; the reported result is always recomputed on all rows.">
           <input id="batching" type="checkbox" /> Batching (default off, as in PySR)</label>
         <div class="field-grid">
-          <label>Batch size<input id="batch_size" type="number" min="1" value="50" /></label>
+          <label>Batch size<input id="batch_size" type="number" min="1" max="2147483647" value="50" /></label>
         </div>
       </div>
       <div class="modal-foot">
