@@ -323,6 +323,33 @@ void test_pow_guarded() {
     run_case("pow_guarded", t, X, {1.5, 2.0}, false);
 }
 
+// pow with a NEGATIVE base and an integer exponent (docs/69 section 8, fixed). The base is
+// (x0 - c0), the exponent is data (x1), so the only parameter is c0 and the central
+// finite difference is well defined. run_case also asserts the scalar Dual reference, the
+// SoA path at N = 4/8/16 agree bit-for-bit. Before the fix the derivative here was 0 for
+// every base <= 0, which the FD check catches and bit-identity could not.
+void test_pow_negative_base_integer_exponent() {
+    Tree t = {variable_node(0), constant_node(0, 1.5), binary_node(BinaryOp::Sub),
+              variable_node(1), binary_node(BinaryOp::Pow)};
+    const double bases[] = {-2.0, 0.3, 4.0};  // x0 - 1.5 = -3.5, -1.2, +2.5
+    for (const double y : {2.0, 3.0, -1.0, -2.0, 1.0}) {
+        std::vector<std::vector<double>> X;
+        for (const double b : bases) X.push_back({b, y});
+        run_case("pow_negbase_int", t, X, {1.5}, true);
+    }
+    // Base exactly 0 (x0 == c0): derivative 1 at y = 1, 0 at y = 2 and 3 (central FD agrees).
+    for (const double y : {1.0, 2.0, 3.0}) {
+        run_case("pow_zero_base", t, {{1.5, y}, {1.5, y}}, {1.5}, true);
+    }
+    // Explicit values: d/dc (x-c)^3 at x-c = -3.5 is -3 * 3.5^2 = -36.75.
+    const std::vector<double> jac = soa_jacobian<8>(
+        t, to_columns({{-2.0, 3.0}}), 1, {1.5});
+    CHECK(std::fabs(jac[0] - (-36.75)) < 1e-12);
+    // Base 0, y = 1: d/dc (x-c) = -1 exactly.
+    const std::vector<double> j1 = soa_jacobian<8>(t, to_columns({{1.5, 1.0}}), 1, {1.5});
+    CHECK(j1[0] == -1.0);
+}
+
 // k = 12 > block width 8: forces tiling over constant blocks.
 void test_tiling_large_k() {
     const int terms = 12;
@@ -366,6 +393,7 @@ int main() {
     test_neg_div();
     test_pow_standard();
     test_pow_guarded();
+    test_pow_negative_base_integer_exponent();
     test_tiling_large_k();
     test_point_tiling();
 

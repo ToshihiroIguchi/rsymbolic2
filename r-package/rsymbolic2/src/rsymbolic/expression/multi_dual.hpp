@@ -252,13 +252,10 @@ inline MultiDual<N> pow(const MultiDual<N>& base, const MultiDual<N>& exp_arg) {
 
     MultiDual<N> r;
     r.value = p;
-    if (x > 0.0) {
-        const double dpdx = y * libm::exp((y - 1.0) * libm::log(x));
-        const double dpdy = p * libm::log(x);
-        for (int c = 0; c < N; ++c)
-            r.grad[c] = dpdx * base.grad[c] + dpdy * exp_arg.grad[c];
-    }
-    // On guarded branches the derivative is 0 — grad is already zero-initialised.
+    double dpdx, dpdy;
+    rsymbolic::pow_partials(x, y, p, dpdx, dpdy);  // dual.hpp: shared with the scalar path
+    for (int c = 0; c < N; ++c)
+        r.grad[c] = dpdx * base.grad[c] + dpdy * exp_arg.grad[c];
 
     return r;
 }

@@ -209,28 +209,41 @@ inline double pow(double x, double y) {
     return libm::pow(x, y);
 }
 
+// Partial derivatives of safe_pow, shared by the Dual, MultiDual and SoA paths so the
+// three can never disagree (they are bit-identical by construction).
+//   dp/dx = y * x^(y-1) wherever the value is finite and differentiable in x. That
+//           includes a negative base with an integer exponent (e.g. (x-c)^2 with x-c<0,
+//           whose value is finite) and x == 0 with y >= 1 (y == 1 gives 1, y > 1 gives 0).
+//           Where the formula is not finite (x == 0 with 0 < y < 1, an infinite slope) or
+//           y == 0 (constant 1, slope 0) the partial is 0, and it is 0 where the value
+//           itself is NaN (the candidate is rejected on loss anyway).
+//   dp/dy = p * log(x) for x > 0 only. For x <= 0 log is undefined and the exponent
+//           cannot be varied continuously (safe_pow is only defined there for integer
+//           y), so dp/dy is 0 by convention. See docs/69 section 8.
+// The x > 0 branch keeps the original exp/log formulas so its results are unchanged.
+inline void pow_partials(double x, double y, double p, double& dpdx, double& dpdy) {
+    dpdx = 0.0;
+    dpdy = 0.0;
+    if (x > 0.0) {
+        dpdx = y * libm::exp((y - 1.0) * libm::log(x));
+        dpdy = p * libm::log(x);
+    } else if (y != 0.0 && std::isfinite(p)) {
+        // x <= 0 with a finite value: y is an integer (x < 0) or y >= 0 (x == 0).
+        const double d = y * pow(x, y - 1.0);  // safe_pow(x, y-1): NaN where undefined
+        if (std::isfinite(d)) dpdx = d;
+    }
+}
+
 // safe_pow for Duals: the value is exactly the double overload above, so the value path
-// and the AD path can never disagree. Derivatives are carried only on the x > 0 branch:
-//   dp/dx = y * x^(y-1),  dp/dy = x^y * log(x)
-// Everywhere else the derivative is 0. That is an implementation choice, not a claim
-// about the mathematics — where the value is NaN the candidate is already rejected on
-// loss, and where it is finite but x <= 0 (a negative base with an integer exponent)
-// dp/dy would be log of a negative number anyway.
+// and the AD path can never disagree. Derivatives come from pow_partials.
 inline Dual pow(const Dual& base, const Dual& exp_arg) {
     const double x = base.value;
     const double y = exp_arg.value;
     const double p = pow(x, y);
 
-    double dp = 0.0;
-    if (x > 0.0) {
-        // dp/dx contribution: y * x^(y-1) * base.deriv
-        const double dpdx = y * libm::exp((y - 1.0) * libm::log(x));
-        // dp/dy contribution: x^y * log(x) * exp_arg.deriv
-        const double dpdy = p * libm::log(x);
-        dp = dpdx * base.deriv + dpdy * exp_arg.deriv;
-    }
-
-    return {p, dp};
+    double dpdx, dpdy;
+    pow_partials(x, y, p, dpdx, dpdy);
+    return {p, dpdx * base.deriv + dpdy * exp_arg.deriv};
 }
 
 }  // namespace rsymbolic
