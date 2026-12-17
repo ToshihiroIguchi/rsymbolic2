@@ -102,6 +102,25 @@ def _non_numeric_columns(a) -> list:
             if not _is_numeric_dtype(dtype)]
 
 
+def _check_seed(seed) -> float:
+    """Validate ``seed`` and return it as the float the binding takes.
+
+    The binding converts it with ``static_cast<uint64_t>(double)``, which is undefined for
+    a negative or NaN value and lossy above 2**53, so anything but an integer in
+    ``[0, 2**53]`` is refused here. ``bool`` is rejected: ``seed=True`` is a typo, not 1.
+    """
+    if isinstance(seed, (bool, np.bool_)):
+        raise ValueError("seed must be an integer in [0, 2**53], not a bool.")
+    try:
+        ok = seed == int(seed)
+        value = int(seed)
+    except (TypeError, ValueError, OverflowError):
+        ok = False
+    if not ok or not 0 <= value <= 2**53:
+        raise ValueError(f"seed must be an integer in [0, 2**53]; got {seed!r}.")
+    return float(value)
+
+
 def _as_design_matrix(a, name: str, *, require_finite: bool = False) -> np.ndarray:
     """Coerce feature input to a float (n_samples, n_features) matrix.
 
@@ -1353,6 +1372,13 @@ def symbolic_regression(
         raise ValueError("X must have at least one column.")
     if X_arr.shape[0] != y_arr.shape[0]:
         raise ValueError("X.shape[0] must equal len(y).")
+    # An explicit name list of the wrong length is a caller mistake, not a shape
+    # coincidence: refuse it before the search, so a long run is not thrown away for it.
+    if variable_names is not None and len(feature_names) != int(X_arr.shape[1]):
+        raise ValueError(
+            f"variable_names has {len(feature_names)} name(s) but X has "
+            f"{int(X_arr.shape[1])} column(s)."
+        )
 
     # NaN/Inf in the data are rejected rather than carried into the search. The core maps
     # a non-finite prediction to an infinite loss per candidate, so a single bad point
@@ -1525,7 +1551,7 @@ def symbolic_regression(
         float(target_loss),
         bool(simplify),
         float(crossover_probability),
-        float(seed),
+        _check_seed(seed),
         int(n_populations),
         float(timeout_seconds),
         int(verbosity),
@@ -1555,17 +1581,37 @@ def symbolic_regression(
         macro_bodies,
     )
     if feature_names is not None and len(feature_names) != int(X_arr.shape[1]):
-        if variable_names is not None:
-            # An explicit name list of the wrong length is a caller mistake, not a shape
-            # coincidence: say so rather than discarding what was asked for.
-            raise ValueError(
-                f"variable_names has {len(feature_names)} name(s) but X has "
-                f"{int(X_arr.shape[1])} column(s)."
-            )
-        feature_names = None  # shape changed (e.g. 1-D promoted); drop mismatched names
+        # Only auto-derived names can mismatch here (explicit ones were checked above):
+        # the shape changed, e.g. a 1-D X was promoted, so drop the stale names.
+        feature_names = None
     return SymbolicRegressionResult(
         raw, n_features=int(X_arr.shape[1]), feature_names=feature_names
     )
+
+
+_NOT_FITTED_CLASS = None
+
+
+def _not_fitted_error_class() -> type:
+    """The exception ``predict`` raises before ``fit``.
+
+    scikit-learn's convention is ``NotFittedError(ValueError, AttributeError)``, and
+    ``check_is_fitted`` callers catch it. When scikit-learn is importable we subclass its
+    class (so ``except NotFittedError`` works); otherwise we reproduce its bases. Either
+    way ``RuntimeError`` is also a base, because this used to be a plain ``RuntimeError``
+    and existing ``except RuntimeError`` callers should keep working. scikit-learn is
+    imported lazily and stays optional (docs/81 P5).
+    """
+    global _NOT_FITTED_CLASS
+    if _NOT_FITTED_CLASS is None:
+        try:
+            from sklearn.exceptions import NotFittedError as base
+        except ImportError:
+            base = type("NotFittedError", (ValueError, AttributeError), {})
+        _NOT_FITTED_CLASS = type(
+            "NotFittedError", (base, RuntimeError), {"__module__": __name__}
+        )
+    return _NOT_FITTED_CLASS
 
 
 class SymbolicRegressor:
@@ -1669,14 +1715,19 @@ class SymbolicRegressor:
         ``weights``, and one library speaking two names for the same vector is worse than
         differing from a convention it does not otherwise claim to implement.
         """
+        # A failed fit must not leave the previous model answering predict()/score():
+        # drop the fitted state first, and only set it once the search has succeeded.
+        for attr in ("result_", "n_features_in_", "feature_names_in_"):
+            self.__dict__.pop(attr, None)
         call = dict(self._params)
         if weights is not None:
             call["weights"] = weights
         if variable_names is not None:
             call["variable_names"] = variable_names
-        self.result_ = symbolic_regression(X, y, **call)
-        self.n_features_in_ = self.result_.n_features
-        self.feature_names_in_ = self.result_.feature_names
+        result = symbolic_regression(X, y, **call)
+        self.result_ = result
+        self.n_features_in_ = result.n_features
+        self.feature_names_in_ = result.feature_names
         return self
 
     def predict(self, X, *, expression: Optional[str] = None) -> np.ndarray:
@@ -1739,7 +1790,7 @@ class SymbolicRegressor:
     def _fitted(self) -> SymbolicRegressionResult:
         result = getattr(self, "result_", None)
         if result is None:
-            raise RuntimeError(
+            raise _not_fitted_error_class()(
                 "This SymbolicRegressor is not fitted yet. Call fit(X, y) first."
             )
         return result
