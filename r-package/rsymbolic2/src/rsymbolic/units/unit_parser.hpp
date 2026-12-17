@@ -6,6 +6,8 @@
 #pragma once
 
 #include <cctype>
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -162,7 +164,16 @@ struct Parser {
         const std::size_t start = pos;
         while (!at_end() && std::isdigit(static_cast<unsigned char>(s[pos]))) ++pos;
         if (pos == start) fail("expected an integer");
-        return std::stoi(s.substr(start, pos - start));
+        // Accumulate by hand: std::stoi throws std::out_of_range (not invalid_argument)
+        // on a huge literal, which the bindings would not report as a unit error.
+        // A bound far below INT_MAX also keeps later arithmetic on exponents safe.
+        constexpr long long kMaxExponentLiteral = 1000000;
+        long long v = 0;
+        for (std::size_t i = start; i < pos; ++i) {
+            v = v * 10 + (s[i] - '0');
+            if (v > kMaxExponentLiteral) fail("exponent is too large");
+        }
+        return static_cast<int>(v);
     }
 
     std::pair<int, int> parse_exponent() {
@@ -197,6 +208,21 @@ struct Parser {
             expect(')');
         }
         return {sign * p, q};
+    }
+
+    // a * b^sign (sign = +1 multiply, -1 divide) with int32 overflow reported as a
+    // parse error instead of wrapping.
+    Dimension combine(const Dimension& a, const Dimension& b, int sign) const {
+        Dimension r;
+        for (int i = 0; i < Dimension::N; ++i) {
+            const long long v = static_cast<long long>(a.num[i]) +
+                                static_cast<long long>(sign) * b.num[i];
+            if (v > std::numeric_limits<std::int32_t>::max() ||
+                v < std::numeric_limits<std::int32_t>::min())
+                fail("exponent is too large");
+            r.num[i] = static_cast<std::int32_t>(v);
+        }
+        return r;
     }
 
     Dimension read_symbol() {
@@ -234,7 +260,7 @@ struct Parser {
             const std::pair<int, int> e = parse_exponent();
             Dimension out;
             if (!base.pow_rational(e.first, e.second, out))
-                fail("non-representable fractional exponent");
+                fail("exponent is non-representable or too large");
             return out;
         }
         return base;
@@ -247,10 +273,10 @@ struct Parser {
             const char c = peek();
             if (c == '*') {
                 advance();
-                acc = acc + parse_term();
+                acc = combine(acc, parse_term(), 1);
             } else if (c == '/') {
                 advance();
-                acc = acc - parse_term();
+                acc = combine(acc, parse_term(), -1);
             } else {
                 break;
             }

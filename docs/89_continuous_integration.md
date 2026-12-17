@@ -27,6 +27,13 @@ cleared. "Concerns are zero" cannot rest on a person's memory of having run some
 | `sdist` | build the sdist, install the tarball from outside the repository into a clean venv, run **the tarball's own** tests | 58 members, 86 passed / 24 skipped |
 | `r-package` | `R CMD check --as-cran` | `Status: OK`, `[ FAIL 0 | WARN 0 | SKIP 0 | PASS 409 ]` |
 
+The `core` job is a two-by-two matrix: each OS is built once normally and once with
+`-DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=ON`. The second variant makes
+`find_package(OpenMP)` in `standalone/CMakeLists.txt` find nothing, so the whole core and
+its `ctest` suite run through the serial fallback that CLAUDE.md requires to be correct
+and complete (CRAN binaries without OpenMP, notably macOS, take that path). Before this
+variant existed nothing in CI compiled that path.
+
 Deliberately not here: the WebAssembly build and its parity test (in `deploy-pages.yml`,
 which owns the pinned emsdk and publishes the artefact being tested), the licensing gate
 (`license-sync.yml`, `docs/87`), and the benchmarks, which take hours and are evidence
