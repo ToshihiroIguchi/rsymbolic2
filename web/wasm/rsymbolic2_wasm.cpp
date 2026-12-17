@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -55,8 +56,28 @@ bool has(const val& o, const char* key) {
 double get_num(const val& o, const char* key, double dflt) {
     return has(o, key) ? o[key].as<double>() : dflt;
 }
+// Integer option. Read as a double and range-checked: `as<int>` silently wraps (2^32 + 1
+// would become 1), so a typo'd huge value would run as something tiny with no message.
 int get_int(const val& o, const char* key, int dflt) {
-    return has(o, key) ? o[key].as<int>() : dflt;
+    if (!has(o, key)) return dflt;
+    const double d = o[key].as<double>();
+    if (!std::isfinite(d) || std::floor(d) != d)
+        throw std::invalid_argument(std::string("'") + key + "' must be a whole number.");
+    if (d < static_cast<double>(std::numeric_limits<int>::min()) ||
+        d > static_cast<double>(std::numeric_limits<int>::max()))
+        throw std::invalid_argument(std::string("'") + key + "' is out of range (must be between " +
+                                    std::to_string(std::numeric_limits<int>::min()) + " and " +
+                                    std::to_string(std::numeric_limits<int>::max()) + ").");
+    return static_cast<int>(d);
+}
+// Seed: a non-negative whole number no larger than 2^53 (the largest range a JS number holds
+// exactly). Casting a negative, NaN or >= 2^64 double to uint64_t is undefined behaviour.
+std::uint64_t get_seed(const val& o, const char* key, double dflt) {
+    const double d = get_num(o, key, dflt);
+    if (!std::isfinite(d) || std::floor(d) != d || d < 0.0 || d > 9007199254740992.0)
+        throw std::invalid_argument(std::string("'") + key +
+                                    "' must be a whole number between 0 and 2^53.");
+    return static_cast<std::uint64_t>(d);
 }
 bool get_bool(const val& o, const char* key, bool dflt) {
     return has(o, key) ? o[key].as<bool>() : dflt;
@@ -266,7 +287,7 @@ val run(val opts) {
         o.target_loss                = get_num(opts, "target_loss", 1e-10);
         o.simplify_expressions       = get_bool(opts, "simplify", true);
         o.crossover_probability      = get_num(opts, "crossover_probability", 0.0259);
-        o.seed                       = static_cast<std::uint64_t>(get_num(opts, "seed", 0));
+        o.seed                       = get_seed(opts, "seed", 0);
         o.n_populations              = static_cast<std::size_t>(std::max(1, n_populations));
         o.timeout_seconds            = get_num(opts, "timeout_seconds", 0.0);
         o.verbosity                  = get_int(opts, "verbosity", 0);  // silent in-browser

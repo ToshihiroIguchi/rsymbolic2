@@ -13,11 +13,11 @@
 // no longer emitted — those nodes print as `(-x)`, `(x ^ 2)` and `(1 / x)` (docs/71) — but
 // they stay in the table so a string saved by an earlier version still evaluates.
 //
-// Safe-pow caveat (identical to the Python wrapper): `^` maps to JS `**`, which agrees with
-// the training-time safe_pow on the ordinary out-of-domain cases — both are NaN for a
-// negative base with a non-integer exponent (docs/69). They still part at the edges the
-// SR.jl transcription guards explicitly: `0 ** -1` and `(-Infinity) ** 0.5` are Infinity
-// here and NaN in the engine. It only matters if the prediction inputs reach them.
+// Safe operators: `log`, `sqrt` and `^` follow the core's guarded semantics (dual.hpp,
+// docs/69, docs/77) rather than the raw JS ones: log(x <= 0) is NaN (not -Infinity), sqrt of
+// a negative is NaN (JS Math.sqrt already agrees), and `^` applies the SR.jl safe_pow guards
+// (`0 ^ -1` and `(-Infinity) ^ 0.5` are NaN, not Infinity). This differs from the Python
+// wrapper, which maps `^` to a plain `**`.
 
 // erf: the one operator with no JavaScript counterpart (R borrows pnorm, Python borrows
 // math.erf, both exact; `Math` has nothing). Computed here to near double precision by the
@@ -55,12 +55,32 @@ function erf(x) {
   return Math.sign(x) * (1 - erfc);
 }
 
+// The core's safe_log (dual.hpp, docs/77): NaN for x <= 0, where JS Math.log answers -Infinity
+// at 0 (and NaN below). -Infinity would let exp(log(0)) = 0 survive here although the engine
+// rejects it as NaN.
+function safeLog(x) {
+  if (x <= 0) return NaN;
+  return Math.log(x);
+}
+
+// The core's safe_pow (dual.hpp, docs/69 section 4.1): a literal transcription of the
+// SymbolicRegression.jl guards, so the edges (0 ** -1, (-Infinity) ** 0.5) agree with the engine.
+function safePow(x, y) {
+  if (Number.isFinite(y) && Math.floor(y) === y) {
+    if (y < 0 && x === 0) return NaN;
+  } else {
+    if (y > 0 && x < 0) return NaN;
+    if (y < 0 && x <= 0) return NaN;
+  }
+  return x ** y;
+}
+
 const UNARY_FNS = {
   neg: (v) => -v,
   square: (v) => v * v,
   inv: (v) => 1 / v,
   exp: Math.exp,
-  log: Math.log, // natural log, matching the core
+  log: safeLog, // natural log, NaN for x <= 0 like the core
   sin: Math.sin,
   cos: Math.cos,
   sqrt: Math.sqrt,
@@ -223,7 +243,7 @@ function evalNode(node, row) {
         case "-": return a - b;
         case "*": return a * b;
         case "/": return a / b;
-        case "^": return a ** b;
+        case "^": return safePow(a, b);
         default: throw new Error(`Unknown operator ${node.op}`);
       }
     }

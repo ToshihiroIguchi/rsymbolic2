@@ -46,7 +46,8 @@ target_compile_options(rsymbolic2 PRIVATE -O3 -fexceptions)
 
 # Emscripten link flags. -fexceptions is required (the core throws std::invalid_argument
 # from the unit parser / optimizer factory, caught at the bridge boundary). ES6 module +
-# MODULARIZE lets worker.js `import` it; ALLOW_MEMORY_GROWTH copes with larger datasets.
+# MODULARIZE lets worker.js `import` it; the heap is a fixed 128 MB with
+# NO memory growth (see the reason below and docs/51); an over-large dataset fails at allocation.
 target_link_options(rsymbolic2 PRIVATE
     -fexceptions
     -lembind
