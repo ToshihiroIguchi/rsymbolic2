@@ -253,8 +253,9 @@
 #'   \code{TRUE}).
 #' @param crossover_probability Probability of subtree crossover vs. mutation
 #'   per evolution step (default 0.0259, PySR \code{crossover_probability}).
-#' @param seed Integer random seed for reproducibility; 0 uses a
-#'   non-deterministic seed (default 0).
+#' @param seed Whole-number random seed for reproducibility, in
+#'   \eqn{[0, 2^{53}]}; 0 uses a non-deterministic seed (default 0). NA, negative,
+#'   fractional or larger values are rejected.
 #' @param parsimony Complexity penalty added to the selection cost.
 #'   Selection cost = \code{loss / y_norm + parsimony * complexity}, where
 #'   \code{y_norm = sum((y - mean(y))^2)} (the NMSE denominator). This makes
@@ -551,6 +552,11 @@ symbolic_regression.default <- function(
     if (is.factor(y))
         stop("y must be numeric; a factor's as.numeric() gives level codes, not values. ",
              "Use as.numeric(as.character(y)) if the levels are numbers.")
+    # A character (or other non-numeric) y would be coerced to NA with only a warning, or
+    # silently parsed if it happens to look numeric; reject it by name instead.
+    if (!(is.numeric(y) || is.logical(y)))
+        stop("y must be numeric; got ", paste(class(y), collapse = "/"), ".",
+             call. = FALSE)
     y <- as.numeric(y)
 
     if (nrow(X) == 0L) stop("X must have at least one row")
@@ -589,11 +595,67 @@ symbolic_regression.default <- function(
     # then aborted the whole R session from inside the OpenMP region (docs/74). The C++
     # binding guards these too; checking here is what makes the message useful.
     check_positive_int <- function(value, name) {
-        v <- suppressWarnings(as.integer(value))
-        if (length(v) != 1L || is.na(v) || v < 1L)
-            stop(name, " must be a single positive integer")
-        v
+        v <- check_whole(value, name)
+        if (is.na(v) || v < 1)
+            stop(name, " must be a positive integer")
+        as.integer(v)
     }
+    # A count must be a whole number: 2.7 is rejected rather than truncated to 2.
+    check_whole <- function(value, name) {
+        if (!is.numeric(value) || length(value) != 1L || is.na(value) ||
+            !is.finite(value) || value != floor(value) || abs(value) > .Machine$integer.max)
+            stop(name, " must be a positive integer")
+        as.numeric(value)
+    }
+    # NA/NaN is never a valid setting: as.double(NA) reaches the core as a NaN that
+    # compares false against every bound, so a bad option would run silently.
+    check_number <- function(value, name, lower = -Inf, upper = Inf, finite = TRUE) {
+        if (!is.numeric(value) || length(value) != 1L || is.na(value) ||
+            (finite && !is.finite(value)) || value < lower || value > upper) {
+            what <- if (is.finite(lower) && is.finite(upper)) {
+                sprintf("a single number in [%g, %g]", lower, upper)
+            } else if (is.finite(lower)) {
+                sprintf("a single finite number >= %g", lower)
+            } else {
+                "a single finite number"
+            }
+            stop(name, " must be ", what)
+        }
+        as.numeric(value)
+    }
+    check_flag <- function(value, name) {
+        if (!is.logical(value) || length(value) != 1L || is.na(value))
+            stop(name, " must be TRUE or FALSE")
+        value
+    }
+    check_number(crossover_probability, "crossover_probability", 0, 1)
+    check_number(optimize_probability,  "optimize_probability",  0, 1)
+    check_number(tournament_selection_p, "tournament_selection_p", 0, 1)
+    check_number(fraction_replaced_hof, "fraction_replaced_hof", 0, 1)
+    check_number(parsimony, "parsimony")
+    check_number(adaptive_parsimony_scaling, "adaptive_parsimony_scaling")
+    check_number(target_loss, "target_loss", finite = FALSE)
+    check_number(early_stop_condition, "early_stop_condition", finite = FALSE)
+    check_number(timeout_seconds, "timeout_seconds", 0)
+    check_number(max_evals, "max_evals", 0)
+    simplify                   <- check_flag(simplify, "simplify")
+    should_optimize_constants  <- check_flag(should_optimize_constants, "should_optimize_constants")
+    check_flag(batching, "batching")
+    check_flag(eval_cache, "eval_cache")
+    check_flag(linear_scaling, "linear_scaling")
+    check_flag(strong_simplify, "strong_simplify")
+    check_flag(dimensionless_constants_only, "dimensionless_constants_only")
+    check_flag(keep_data, "keep_data")
+    verbosity <- as.integer(check_number(verbosity, "verbosity"))
+    # seed reaches static_cast<std::uint64_t>(seed) in the bridge; NA, negative, fractional
+    # and beyond-2^53 values are undefined or lossy there. 0 keeps its meaning (see docs).
+    if (!is.numeric(seed) || length(seed) != 1L || is.na(seed) || !is.finite(seed) ||
+        seed < 0 || seed != floor(seed) || seed > 2^53)
+        stop("seed must be a single whole number between 0 and 2^53")
+    if (!is.null(mutation_weights) &&
+        (!is.numeric(mutation_weights) || anyNA(mutation_weights) ||
+         any(!is.finite(mutation_weights)) || any(mutation_weights < 0)))
+        stop("mutation_weights must be finite, non-negative numbers")
     population_size <- check_positive_int(population_size, "population_size")
     generations     <- check_positive_int(generations,     "generations")
     tournament_size <- check_positive_int(tournament_size, "tournament_size")
@@ -606,9 +668,7 @@ symbolic_regression.default <- function(
     # PySR batching controls. batch_size must be a positive integer; PySR caps it at the
     # number of rows internally, so larger values are harmless (the core clamps to nrow(X)).
     batching <- isTRUE(batching)
-    batch_size <- as.integer(batch_size)
-    if (is.na(batch_size) || batch_size < 1L)
-        stop("batch_size must be a positive integer")
+    batch_size <- check_positive_int(batch_size, "batch_size")
 
     # Advisory only. Every candidate evaluation is O(nrow(X)) and the default budget
     # spends millions of them, so a large table turns a seconds-long run into an
@@ -648,9 +708,10 @@ symbolic_regression.default <- function(
     if (is.null(n_threads)) {
         n_threads <- 0L
     } else {
-        n_threads <- as.integer(n_threads)
-        if (length(n_threads) != 1L || is.na(n_threads) || n_threads < 1L)
-            stop("n_threads must be NULL or a positive integer")
+        n_threads <- tryCatch(check_positive_int(n_threads, "n_threads"),
+                              error = function(e)
+                                  stop("n_threads must be NULL or a positive integer",
+                                       call. = FALSE))
     }
 
     # Optional per-point weights; NULL => unweighted (passed as a length-0 vector).
@@ -829,7 +890,9 @@ symbolic_regression.formula <- function(formula, data, ...) {
              ". rsymbolic2 discovers transformations itself; ",
              "pass a pre-transformed column if a fixed transform is intended.")
 
-    mf   <- stats::model.frame(tt, data)
+    # na.pass keeps incomplete rows so the default method's NA check reports them; the
+    # default na.omit would drop them silently and fit on fewer rows than the caller passed.
+    mf   <- stats::model.frame(tt, data, na.action = stats::na.pass)
     resp <- attr(tt, "response")
     y_raw <- stats::model.response(mf)
     # Same factor guard as the default method: as.numeric() on a factor returns level
@@ -841,7 +904,7 @@ symbolic_regression.formula <- function(formula, data, ...) {
     y     <- as.numeric(y_raw)
     preds <- mf[-resp]
 
-    nonnum <- !vapply(preds, is.numeric, logical(1))
+    nonnum <- !vapply(preds, function(col) is.numeric(col) || is.logical(col), logical(1))
     if (any(nonnum))
         stop("non-numeric predictor(s): ", paste(names(preds)[nonnum], collapse = ", "),
              ". rsymbolic2 requires numeric features; ",

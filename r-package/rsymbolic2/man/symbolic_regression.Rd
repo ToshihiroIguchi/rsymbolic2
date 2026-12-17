@@ -161,8 +161,9 @@ training loss falls below this value (default \code{1e-10}).}
 \item{crossover_probability}{Probability of subtree crossover vs. mutation
 per evolution step (default 0.0259, PySR \code{crossover_probability}).}
 
-\item{seed}{Integer random seed for reproducibility; 0 uses a
-non-deterministic seed (default 0).}
+\item{seed}{Whole-number random seed for reproducibility, in
+\eqn{[0, 2^{53}]}; 0 uses a non-deterministic seed (default 0). NA, negative,
+fractional or larger values are rejected.}
 
 \item{parsimony}{Complexity penalty added to the selection cost.
 Selection cost = \code{loss / y_norm + parsimony * complexity}, where
