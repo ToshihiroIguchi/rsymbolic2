@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <random>
 
+#include "rsymbolic/evolution/constraints.hpp"
 #include "rsymbolic/evolution/crossover.hpp"
 #include "rsymbolic/expression/node.hpp"
 #include "rsymbolic/expression/tree.hpp"
@@ -167,6 +168,41 @@ int main() {
                 CHECK(static_cast<int>(cc.child2.size()) <= 1);
             }
         }
+    }
+
+    // maxdepth (SR.jl CheckConstraints.jl:90): a breed whose child exceeds max_depth is
+    // rejected and re-drawn even though the size cap is generous. Parents are unary chains
+    // neg^k(x0) of depth k+1, so swapping a deep cut onto a deep donor yields deeper children.
+    {
+        auto chain = [](int k) {
+            Tree t;
+            t.push_back(variable_node(0));
+            for (int i = 0; i < k; ++i) t.push_back(unary_node(UnaryOp::Neg));
+            return t;
+        };
+        CHECK(tree_depth(chain(4)) == 5);
+        CHECK(tree_depth(make_add_tree()) == 2);
+        const Tree pa = chain(5);  // depth 6, size 6
+        const Tree pb = chain(5);
+        int exceeding_unconstrained = 0;
+        int accepted_constrained = 0;
+        for (int trial = 0; trial < 300; ++trial) {
+            std::mt19937_64 r1(static_cast<std::uint64_t>(trial + 6000));
+            const CrossoverChildren free_cc = subtree_crossover_pair(pa, pb, r1, 40);
+            if (free_cc.accepted &&
+                (tree_depth(free_cc.child1) > 6 || tree_depth(free_cc.child2) > 6))
+                ++exceeding_unconstrained;
+            std::mt19937_64 r2(static_cast<std::uint64_t>(trial + 6000));
+            const CrossoverChildren cc = subtree_crossover_pair(pa, pb, r2, 40, 11, 6);
+            if (!cc.accepted) continue;
+            ++accepted_constrained;
+            CHECK(tree_depth(cc.child1) <= 6);
+            CHECK(tree_depth(cc.child2) <= 6);
+        }
+        // The constraint must actually bite (some unconstrained children are too deep) and
+        // must not reject everything.
+        CHECK(exceeding_unconstrained > 0);
+        CHECK(accepted_constrained > 0);
     }
 
     if (g_failures == 0) {

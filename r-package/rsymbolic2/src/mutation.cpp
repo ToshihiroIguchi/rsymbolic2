@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "rsymbolic/evolution/constraints.hpp"
 #include "rsymbolic/evolution/random_tree.hpp"
 #include "rsymbolic/simplification/simplify.hpp"
 
@@ -628,9 +629,14 @@ void randomize_tree(Tree& tree, const SearchSpace& space, std::mt19937_64& rng) 
     tree = gen_random_tree_fixed_size(node_count, space, rng);
 }
 
-bool mutate(Tree& tree, const SearchSpace& space, std::mt19937_64& rng,
-            double const_perturb_scale, const MutationWeights& weights,
-            double probability_negate_constant) {
+namespace {
+
+enum class MutationKind { Constant, Operator, Swap, Rotate, Add, Insert, Delete,
+                          DoNothing, Simplify, Randomize };
+
+// Sample one mutation kind for `tree` (SR.jl condition_mutation_weights! + sample_mutation).
+MutationKind choose_mutation(const Tree& tree, const SearchSpace& space,
+                             std::mt19937_64& rng, const MutationWeights& weights) {
     const std::size_t n_const = node_indices_of(tree, NodeKind::Constant).size();
     const bool has_const = n_const > 0;
     const bool has_op    = has_operator(tree);
@@ -650,10 +656,8 @@ bool mutate(Tree& tree, const SearchSpace& space, std::mt19937_64& rng,
     // do_nothing / simplify / randomize are always feasible; the rest depend on the
     // tree's content and the size cap. Infeasible kinds are simply not offered, so
     // their weight is redistributed over the feasible ones.
-    enum Kind { kConstant, kOperator, kSwap, kRotate, kAdd, kInsert, kDelete,
-                kDoNothing, kSimplify, kRandomize };
-    std::vector<std::pair<double, Kind>> menu;
-    auto offer = [&](bool feasible, double weight, Kind kind) {
+    std::vector<std::pair<double, MutationKind>> menu;
+    auto offer = [&](bool feasible, double weight, MutationKind kind) {
         if (feasible && weight > 0.0) menu.emplace_back(weight, kind);
     };
     // SR.jl condition_mutate_constant!: scale the mutate_constant weight down on
@@ -662,53 +666,93 @@ bool mutate(Tree& tree, const SearchSpace& space, std::mt19937_64& rng,
     const double mutate_constant_w =
         weights.mutate_constant *
         (std::min<std::size_t>(8, n_const) / 8.0);
-    offer(has_const,         mutate_constant_w,       kConstant);
-    offer(has_op,            weights.mutate_operator, kOperator);
-    offer(has_binary(tree),  weights.swap_operands,   kSwap);
-    offer(has_valid_rotation(tree), weights.rotate_tree, kRotate);
-    offer(can_add,           weights.add_node,        kAdd);
-    offer(can_insert,        weights.insert_node,     kInsert);
-    offer(has_op,            weights.delete_node,     kDelete);
-    offer(true,              weights.do_nothing,      kDoNothing);
-    offer(true,              weights.simplify,        kSimplify);
-    offer(true,              weights.randomize,       kRandomize);
+    offer(has_const,         mutate_constant_w,       MutationKind::Constant);
+    offer(has_op,            weights.mutate_operator, MutationKind::Operator);
+    offer(has_binary(tree),  weights.swap_operands,   MutationKind::Swap);
+    offer(has_valid_rotation(tree), weights.rotate_tree, MutationKind::Rotate);
+    offer(can_add,           weights.add_node,        MutationKind::Add);
+    offer(can_insert,        weights.insert_node,     MutationKind::Insert);
+    offer(has_op,            weights.delete_node,     MutationKind::Delete);
+    offer(true,              weights.do_nothing,      MutationKind::DoNothing);
+    offer(true,              weights.simplify,        MutationKind::Simplify);
+    offer(true,              weights.randomize,       MutationKind::Randomize);
 
     double total = 0.0;
     for (const auto& entry : menu) total += entry.first;
     // Degenerate guard: if every offered weight is zero, fall back to randomize. This is a
     // pathological-configuration guard (the PySR-default menu always offers do_nothing), not
     // a mutation failure, so it reports success.
-    if (total <= 0.0) { randomize_tree(tree, space, rng); return true; }
+    if (total <= 0.0) return MutationKind::Randomize;
 
     double r = uniform01(rng) * total;
-    Kind choice = kDoNothing;
+    MutationKind choice = MutationKind::DoNothing;
     for (const auto& entry : menu) {
         if (r < entry.first) { choice = entry.second; break; }
         r -= entry.first;
     }
+    return choice;
+}
 
+// Apply an already-chosen mutation kind to `tree` (SR.jl _dispatch_mutations!).
+bool apply_mutation(MutationKind choice, Tree& tree, const SearchSpace& space,
+                    std::mt19937_64& rng, double const_perturb_scale,
+                    double probability_negate_constant) {
     bool ok = true;
     switch (choice) {
-        case kConstant:  ok = mutate_constant(tree, rng, const_perturb_scale,
-                                              probability_negate_constant);     break;
-        case kOperator:  ok = mutate_operator(tree, space, rng);               break;
-        case kSwap:      ok = swap_operands(tree, rng);                        break;
-        case kRotate:    ok = rotate_tree(tree, rng);                          break;
+        case MutationKind::Constant:
+            ok = mutate_constant(tree, rng, const_perturb_scale, probability_negate_constant);
+            break;
+        case MutationKind::Operator: ok = mutate_operator(tree, space, rng);   break;
+        case MutationKind::Swap:     ok = swap_operands(tree, rng);            break;
+        case MutationKind::Rotate:   ok = rotate_tree(tree, rng);              break;
         // SR.jl add_node dispatch: 50% append (grow a leaf), 50% prepend (wrap the root).
-        case kAdd:       ok = uniform01(rng) < 0.5 ? append_random_op(tree, space, rng)
-                                                   : prepend_random_op(tree, space, rng);
-                         break;
-        case kInsert:    ok = insert_random_op(tree, space, rng);             break;
-        case kDelete:    ok = delete_random_op(space, tree, rng);             break;
-        case kDoNothing: ok = true;                                          break;
-        case kSimplify:  tree = simplify(tree); ok = true;                   break;
-        case kRandomize: randomize_tree(tree, space, rng); ok = true;        break;
+        case MutationKind::Add:
+            ok = uniform01(rng) < 0.5 ? append_random_op(tree, space, rng)
+                                      : prepend_random_op(tree, space, rng);
+            break;
+        case MutationKind::Insert:   ok = insert_random_op(tree, space, rng);  break;
+        case MutationKind::Delete:   ok = delete_random_op(space, tree, rng);  break;
+        case MutationKind::DoNothing: ok = true;                               break;
+        case MutationKind::Simplify: tree = simplify(tree); ok = true;         break;
+        case MutationKind::Randomize: randomize_tree(tree, space, rng); ok = true; break;
     }
     // SR.jl skip_mutation_failures: an infeasible sampled kind leaves the tree unchanged
     // and reports failure, so the caller skips the replacement (a no-op cycle) rather than
     // injecting a disruptive whole-tree randomization. With the feasibility-filtered menu
     // above this is rare, but the contract matches PySR's failure handling exactly.
     return ok;
+}
+
+}  // namespace
+
+bool mutate(Tree& tree, const SearchSpace& space, std::mt19937_64& rng,
+            double const_perturb_scale, const MutationWeights& weights,
+            double probability_negate_constant) {
+    const MutationKind choice = choose_mutation(tree, space, rng, weights);
+    return apply_mutation(choice, tree, space, rng, const_perturb_scale,
+                          probability_negate_constant);
+}
+
+bool mutate_checked(const Tree& parent, Tree& child, const SearchSpace& space,
+                    std::mt19937_64& rng, double const_perturb_scale,
+                    const MutationWeights& weights, double probability_negate_constant,
+                    int max_attempts) {
+    // SR.jl next_generation (Mutate.jl:150-205): the mutation kind is sampled ONCE, then up
+    // to max_attempts times the parent is re-copied, the SAME kind re-applied (consuming RNG
+    // again) and check_constraints run, until a child passes. do_nothing and simplify are
+    // `return_immediately` in SR.jl and bypass the check (and the retry loop) entirely.
+    const MutationKind choice = choose_mutation(parent, space, rng, weights);
+    const bool immediate =
+        choice == MutationKind::DoNothing || choice == MutationKind::Simplify;
+    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+        child = parent;
+        if (!apply_mutation(choice, child, space, rng, const_perturb_scale,
+                            probability_negate_constant))
+            return false;  // infeasible kind: skip_mutation_failures no-op, not retried
+        if (immediate || satisfies_constraints(child, space.max_nodes, space.max_depth))
+            return true;
+    }
+    return false;  // SR.jl "failed_constraint_check": parent kept, step skipped
 }
 
 }  // namespace rsymbolic

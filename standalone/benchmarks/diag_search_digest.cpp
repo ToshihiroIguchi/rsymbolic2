@@ -27,6 +27,7 @@
 // evolution loop, so it is the arm that would move if EGraphLimits changed (docs/66).
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -79,6 +80,11 @@ void report(const std::string& label, const SearchResult& r) {
 SearchOptions base_opts(const rsymbolic::BenchmarkProblem& prob, std::uint64_t seed) {
     SearchOptions o;
     o.space           = prob.space;
+    // The benchmark problems use max_depth (3-5) as a random-tree GENERATION depth, which the
+    // search now also enforces as PySR's maxdepth (docs/29 C3). Setting DIGEST_DEPTH_EQ_NODES
+    // makes maxdepth == maxsize (the PySR default), so a before/after digest isolates every
+    // other change from depth enforcement.
+    if (std::getenv("DIGEST_DEPTH_EQ_NODES") != nullptr) o.space.max_depth = o.space.max_nodes;
     o.generations     = 120;
     o.seed            = seed;
     o.n_populations   = 4;

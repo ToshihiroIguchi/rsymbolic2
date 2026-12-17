@@ -645,17 +645,22 @@ inline double base_cost(const PopMember& m, double parsimony, double y_norm) {
 // exactly base_cost (frequency penalty disabled — byte-identical to pre-adaptive
 // behaviour). Otherwise the base is taken in normalized-loss units
 // (loss/y_norm + parsimony*complexity) so the multiplicative factor is comparable
-// across problems, and multiplied by exp(scaling * normalized_frequency[complexity]).
-// The exponent is clamped to avoid overflow to +inf, which would tie every
-// candidate. See docs/24.
+// across problems, and multiplied by exp(scaling * normalized_frequency[complexity]),
+// exactly SR.jl Population.jl:139 (`member.cost * exp(scaling * frequency)`), which has NO
+// clamp: at the PySR default scaling of 1040 a size holding only ~5% of the mass already
+// carries a factor above exp(50), and the ranking among such sizes is what keeps one size
+// from dominating. The only guard is against double overflow: exp() overflows to +inf at
+// ~709.78, which would tie every candidate (and give 0*inf = NaN for a zero-cost base), so
+// the exponent is capped at 700 (factor ~1e304). That cap binds only when
+// scaling * frequency > 700 (frequency > 0.67 at scaling 1040), a regime where SR.jl's own
+// Float32 factor has long since overflowed to inf; it never alters a realistic ranking.
+// See docs/24, docs/28 B1.
 inline double adjusted_cost(const PopMember& m, double parsimony, double y_norm,
                             const RunningSearchStatistics& stats, double scaling) {
     if (scaling <= 0.0) return base_cost(m, parsimony, y_norm);
     const double base =
         m.loss / y_norm + parsimony * static_cast<double>(m.complexity);
-    double e = scaling * stats.freq_at(m.complexity);
-    if (e > 50.0) e = 50.0;
-    return base * std::exp(e);
+    return base * detail::adaptive_parsimony_factor(scaling, stats.freq_at(m.complexity));
 }
 
 double fit(Tree& tree, const std::shared_ptr<const Dataset>& data,
@@ -945,18 +950,22 @@ bool evolve_island(Island& isl,
                 pair = subtree_crossover_pair(
                     isl.population[parent].tree,
                     isl.population[parent2].tree,
-                    isl.rng, cur_space.max_nodes);
+                    isl.rng, cur_space.max_nodes, /*max_tries=*/11, cur_space.max_depth);
             } else {
-                child_tree = isl.population[parent].tree;
-                mutated = mutate(child_tree, cur_space, isl.rng, opts.const_perturb_scale,
-                                 opts.mutation_weights, opts.probability_negate_constant);
+                // SR.jl next_generation: one sampled kind, retried up to 10 times against
+                // check_constraints (size and maxdepth); false => step skipped.
+                mutated = mutate_checked(isl.population[parent].tree, child_tree, cur_space,
+                                         isl.rng, opts.const_perturb_scale,
+                                         opts.mutation_weights,
+                                         opts.probability_negate_constant);
             }
             RSYM_PROF_END(isl.prof.mutate_sec, isl.prof.mutate_n)
 
             // Crossover path: SR.jl crossover_generation produces TWO children from one breed
             // and reg_evol_cycle replaces the two oldest members with them. A breed that could
-            // not satisfy the constraints after 10 tries is skipped entirely
-            // (skip_mutation_failures) — no member is replaced.
+            // not satisfy the constraints (size, maxdepth) within SR.jl's 11 breeds
+            // (Mutate.jl:625-646) is skipped entirely (skip_mutation_failures) — no member is
+            // replaced.
             if (is_crossover) {
                 if (!pair.accepted)
                     continue;
@@ -1149,30 +1158,6 @@ void finalize_costs_and_merge(Island& isl,
     }
 }
 
-// PySR-parity migration primitive (SymbolicRegression.jl 1.11.0 Migration.jl::migrate!):
-// draw poisson(|dst| * frac) migrants, then for each one pick a uniformly random
-// destination slot and a uniformly random migrant from `pool` (both with replacement)
-// and overwrite UNCONDITIONALLY — migration is a stochastic mixing operator, not an
-// elitist one. The hall-of-fame archive preserves the global best independently, so an
-// unconditional overwrite never loses the incumbent solution (CLAUDE.md Correctness).
-void inject_migrants(std::vector<PopMember>& dst_pop,
-                     const std::vector<PopMember>& pool, double frac,
-                     std::mt19937_64& rng) {
-    if (pool.empty() || dst_pop.empty() || frac <= 0.0) return;
-    const double mean = static_cast<double>(dst_pop.size()) * frac;
-    std::poisson_distribution<long long> poisson(mean);
-    const long long draw = poisson(rng);
-    std::size_t num = draw > 0 ? static_cast<std::size_t>(draw) : 0;
-    num = std::min(num, dst_pop.size());
-    if (num == 0) return;
-
-    std::uniform_int_distribution<std::size_t> slot(0, dst_pop.size() - 1);
-    std::uniform_int_distribution<std::size_t> pick(0, pool.size() - 1);
-    for (std::size_t r = 0; r < num; ++r) {
-        dst_pop[slot(rng)] = pool[pick(rng)];  // unconditional overwrite
-    }
-}
-
 // Ring migration: snapshot the top-`topn` members of each island (the migrant pool,
 // bounded by PySR's topn), then stochastically inject island i's pool into island
 // (i+1)%n. Called serially after each epoch barrier — no concurrent access. Ranking uses
@@ -1204,7 +1189,8 @@ void migrate(std::vector<Island>& islands, double frac, std::size_t topn,
     }
 
     for (std::size_t i = 0; i < n; ++i)
-        inject_migrants(islands[(i + 1) % n].population, pool[i], frac, rng);
+        detail::inject_migrants(islands[(i + 1) % n].population, pool[i], frac, rng,
+                                islands[(i + 1) % n].next_birth);
 }
 
 // Hall-of-fame migration (PySR fraction_replaced_hof, hof_migration=True). Merge every
@@ -1223,10 +1209,49 @@ void migrate_hof(std::vector<Island>& islands, double frac, std::mt19937_64& rng
     if (elite.empty()) return;
 
     for (auto& isl : islands)
-        inject_migrants(isl.population, elite, frac, rng);
+        detail::inject_migrants(isl.population, elite, frac, rng, isl.next_birth);
 }
 
 }  // namespace
+
+// Defined outside the anonymous namespace (declared in evolutionary_search.hpp) for the tests.
+namespace detail {
+
+double adaptive_parsimony_factor(double scaling, double frequency) {
+    constexpr double kMaxExponent = 700.0;  // overflow guard only; exp(709.78) overflows
+    double e = scaling * frequency;
+    if (e > kMaxExponent) e = kMaxExponent;
+    return std::exp(e);
+}
+
+// PySR-parity migration primitive (SymbolicRegression.jl 1.11.0 Migration.jl::migrate!):
+// draw poisson(|dst| * frac) migrants, then for each one pick a uniformly random
+// destination slot and a uniformly random migrant from `pool` (both with replacement)
+// and overwrite UNCONDITIONALLY — migration is a stochastic mixing operator, not an
+// elitist one. The hall-of-fame archive preserves the global best independently, so an
+// unconditional overwrite never loses the incumbent solution (CLAUDE.md Correctness).
+void inject_migrants(std::vector<PopMember>& dst_pop,
+                     const std::vector<PopMember>& pool, double frac,
+                     std::mt19937_64& rng, std::uint64_t& next_birth) {
+    if (pool.empty() || dst_pop.empty() || frac <= 0.0) return;
+    const double mean = static_cast<double>(dst_pop.size()) * frac;
+    std::poisson_distribution<long long> poisson(mean);
+    const long long draw = poisson(rng);
+    std::size_t num = draw > 0 ? static_cast<std::size_t>(draw) : 0;
+    num = std::min(num, pool.size());      // Migration.jl:23, "replace=true is valid"
+    num = std::min(num, dst_pop.size());   // Migration.jl:24
+    if (num == 0) return;
+
+    std::uniform_int_distribution<std::size_t> slot(0, dst_pop.size() - 1);
+    std::uniform_int_distribution<std::size_t> pick(0, pool.size() - 1);
+    for (std::size_t r = 0; r < num; ++r) {
+        PopMember& dst = dst_pop[slot(rng)];
+        dst = pool[pick(rng)];       // unconditional overwrite
+        dst.birth = next_birth++;    // reset_birth!: the migrant is the youngest member here
+    }
+}
+
+}  // namespace detail
 
 SearchResult run_evolution(FeatureColumns X,
                            std::vector<double> y,
