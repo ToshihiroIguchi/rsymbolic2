@@ -196,3 +196,55 @@ def test_scikit_learn_interoperability():
     model = SymbolicRegressor(**FAST)
     assert sklearn_base.clone(model).get_params() == model.get_params()
     assert np.all(cross_val_score(model, X, y, cv=3) > 0.9)
+
+
+# --- review fixes: early name check, failed-fit state, NotFittedError, seed ---------
+
+def test_wrong_length_variable_names_raises_before_the_search(monkeypatch):
+    import rsymbolic2
+
+    def boom(*a, **k):
+        raise AssertionError("the search must not run")
+
+    monkeypatch.setattr(rsymbolic2, "symbolic_regression_cpp", boom)
+    with pytest.raises(ValueError, match="variable_names has 1 name"):
+        symbolic_regression(np.zeros((5, 2)), np.arange(5.0), variable_names=["a"])
+
+
+def test_failed_fit_does_not_keep_the_previous_model():
+    rng = np.random.default_rng(5)
+    X = rng.normal(size=(30, 1))
+    model = SymbolicRegressor(**FAST).fit(X, 2.0 * X[:, 0])
+    assert hasattr(model, "result_")
+    with pytest.raises(ValueError):
+        model.fit(X, np.zeros(7))
+    assert not hasattr(model, "result_") and not hasattr(model, "n_features_in_")
+    with pytest.raises(ValueError, match="not fitted yet"):
+        model.predict(X)
+
+
+def test_not_fitted_error_follows_sklearn_convention():
+    with pytest.raises(ValueError):
+        SymbolicRegressor().predict(np.zeros((2, 1)))
+    with pytest.raises(AttributeError):
+        SymbolicRegressor().score(np.zeros((2, 1)), np.zeros(2))
+    try:
+        from sklearn.exceptions import NotFittedError
+    except ImportError:
+        return
+    with pytest.raises(NotFittedError):
+        SymbolicRegressor().predict(np.zeros((2, 1)))
+
+
+@pytest.mark.parametrize("bad", [-1, 2 ** 53 + 1, float("nan"), float("inf"), 1.5,
+                                 True, "3", None])
+def test_invalid_seed_is_refused(bad):
+    with pytest.raises(ValueError, match="seed"):
+        symbolic_regression(np.zeros((5, 1)), np.arange(5.0), seed=bad)
+
+
+def test_numpy_integer_seed_is_accepted():
+    rng = np.random.default_rng(1)
+    X = rng.normal(size=(20, 1))
+    res = symbolic_regression(X, X[:, 0], **{**FAST, "seed": np.int64(3)})
+    assert res.n_features == 1
