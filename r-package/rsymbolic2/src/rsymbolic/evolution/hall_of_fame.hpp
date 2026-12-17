@@ -20,8 +20,10 @@ struct PopMember {
     int complexity = 0;    // node count
     // Monotonic age stamp for regularized-evolution replacement (SR.jl reg_evol_cycle
     // replaces the OLDEST population member, i.e. the smallest birth). Assigned from a
-    // per-island counter; ignored by the hall of fame and migration, which rank by
-    // loss/cost. See evolutionary_search.cpp.
+    // per-island counter. The hall of fame ignores it (ranks by loss/cost), but migration
+    // does NOT: an injected migrant is re-stamped from the destination island's counter
+    // (SR.jl Migration.jl reset_birth!), so it arrives as the youngest member rather than
+    // carrying its source island's stamp. See evolutionary_search.cpp.
     std::uint64_t birth = 0;
 };
 

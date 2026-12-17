@@ -90,4 +90,18 @@ bool mutate(Tree& tree, const SearchSpace& space, std::mt19937_64& rng,
             const MutationWeights& weights = MutationWeights{},
             double probability_negate_constant = 0.00743);
 
+// Constraint-checked mutation with SR.jl's retry semantics (Mutate.jl next_generation):
+// samples ONE mutation kind for `parent`, then up to `max_attempts` (SR.jl: 10) times
+// re-copies the parent into `child`, re-applies that same kind and checks the constraints
+// (size <= space.max_nodes, depth <= space.max_depth; CheckConstraints.jl:83-90). Returns true
+// with `child` set on the first passing attempt; false if all attempts violate the
+// constraints or the kind was infeasible (the caller skips the step). do_nothing/simplify
+// bypass the check as in SR.jl. At the PySR default (max_depth == max_nodes == 30) every
+// feasibility-filtered mutation passes on attempt 1, consuming exactly the RNG that a bare
+// mutate() would.
+bool mutate_checked(const Tree& parent, Tree& child, const SearchSpace& space,
+                    std::mt19937_64& rng, double const_perturb_scale,
+                    const MutationWeights& weights, double probability_negate_constant,
+                    int max_attempts = 10);
+
 }  // namespace rsymbolic

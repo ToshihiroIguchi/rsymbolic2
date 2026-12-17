@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -452,5 +453,23 @@ SearchResult run_evolution(FeatureColumns X,
 SearchResult run_evolution(const std::vector<std::vector<double>>& X,
                            const std::vector<double>& y,
                            const SearchOptions& options);
+
+// Search internals exposed ONLY so the unit tests can pin them down; not part of the public API.
+namespace detail {
+
+// SR.jl Population.jl:139 tournament factor exp(scaling * frequency), with no behavioural
+// clamp. The exponent is capped at 700 purely to keep the double result finite (exp overflows
+// at ~709.78); see adjusted_cost in evolutionary_search.cpp.
+double adaptive_parsimony_factor(double scaling, double frequency);
+
+// SR.jl Migration.jl::migrate! for one destination: draw poisson(|dst| * frac) migrants and
+// overwrite uniformly random slots with uniformly random members of `pool`, resetting each
+// migrant's birth stamp from the DESTINATION island's counter `next_birth` (reset_birth!,
+// Migration.jl:35 / PopMember.jl:159), in injection order. The stamps are what regularised
+// evolution's "replace the oldest" reads, so a migrant is the youngest member on arrival.
+void inject_migrants(std::vector<PopMember>& dst_pop, const std::vector<PopMember>& pool,
+                     double frac, std::mt19937_64& rng, std::uint64_t& next_birth);
+
+}  // namespace detail
 
 }  // namespace rsymbolic

@@ -88,8 +88,12 @@ value.
   per-cycle cadence.
 - **Migration uses `base_cost`** (no frequency factor): migration transfers
   quality between islands and must not depend on one island's histogram.
-- **Overflow guard.** The exponent is clamped to ≤ 50 so a dominated histogram
-  cannot produce `+inf` ties.
+- **Overflow guard (revised, docs/29 C2).** The original design clamped the exponent to
+  ≤ 50 so a dominated histogram could not produce `+inf` ties. That clamp is **gone**: SR.jl
+  (`Population.jl:139`) applies `exp(scaling * frequency)` unclamped, and at the PySR default
+  scaling of 1040 a size holding only ~4.8 % of the mass already exceeds exp(50), so the clamp
+  tied every such size and flattened the very ordering the penalty exists to create. Only a
+  double-overflow guard remains (exponent capped at 700; exp overflows at ~709.78).
 - **Window deviation.** `move_window` scales all bins down proportionally; SR.jl
   subtracts from the largest bins. The proportional form is simpler and keeps
   every bin strictly positive. Over the runs measured here the window is never hit
