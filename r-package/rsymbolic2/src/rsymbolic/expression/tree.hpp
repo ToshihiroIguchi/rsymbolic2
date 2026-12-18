@@ -272,6 +272,14 @@ inline void set_constants(Tree& tree, const std::vector<double>& constants) {
 // load bearing rather than cosmetic: `-a ^ 2` would parse as -(a^2) in Python and R,
 // which is not square(neg(a)).
 //
+// One exception to "no context tracking": a bare negative constant is the only operand
+// that prints without its own parentheses and starts with `-`, and as the base of `^` it
+// would be misread — `-0.5 ^ 2` parses as -(0.5^2), not (-0.5)^2. The printer therefore
+// remembers which stack entries are bare negative literals and wraps exactly those when
+// they are a power base (Square, or the left operand of Pow). In every other position the
+// bare form is already read correctly (`x ^ -2`, `(a - -1.5)`, `(-1.5 * a)`), so the
+// output is unchanged there.
+//
 // A Square node and a Pow node over the constant 2 therefore print alike, as do Inv and
 // a Div under a 1. That is a property of the string, not a loss: each pair computes the
 // same function, and the string has never carried node identity (complexity comes from
@@ -280,20 +288,28 @@ inline void set_constants(Tree& tree, const std::vector<double>& constants) {
 // saved by an earlier version continue to evaluate.
 inline std::string to_string(const Tree& tree) {
     std::vector<std::string> stack;
+    std::vector<char> bare_negative;  // parallel to `stack`: entry is a bare `-literal`
     stack.reserve(tree.size());
+    bare_negative.reserve(tree.size());
     char buf[32];
     for (const Node& node : tree) {
         switch (node.kind) {
             case NodeKind::Constant:
                 std::snprintf(buf, sizeof(buf), "%.6g", node.value);
                 stack.emplace_back(buf);
+                bare_negative.push_back(buf[0] == '-');
                 break;
             case NodeKind::Variable:
                 std::snprintf(buf, sizeof(buf), "x%d", node.index);
                 stack.emplace_back(buf);
+                bare_negative.push_back(0);
                 break;
             case NodeKind::Unary: {
-                const std::string a = stack.back();
+                const std::string a =
+                    bare_negative.back() && node.uop == UnaryOp::Square
+                        ? "(" + stack.back() + ")"
+                        : stack.back();
+                bare_negative.back() = 0;
                 switch (node.uop) {
                     case UnaryOp::Square: stack.back() = "(" + a + " ^ 2)"; break;
                     case UnaryOp::Inv:    stack.back() = "(1 / " + a + ")"; break;
@@ -308,7 +324,12 @@ inline std::string to_string(const Tree& tree) {
             case NodeKind::Binary: {
                 const std::string b = stack.back();
                 stack.pop_back();
-                const std::string a = stack.back();
+                bare_negative.pop_back();
+                const std::string a =
+                    bare_negative.back() && node.bop == BinaryOp::Pow
+                        ? "(" + stack.back() + ")"
+                        : stack.back();
+                bare_negative.back() = 0;
                 stack.back() =
                     "(" + a + " " + detail::binary_name(node.bop) + " " + b + ")";
                 break;

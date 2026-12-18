@@ -6,7 +6,10 @@
 #include <limits>
 #include <vector>
 
+#include <string>
+
 #include "rsymbolic/expression/dual.hpp"
+#include "rsymbolic/expression/parse_expression.hpp"
 #include "rsymbolic/expression/tree.hpp"
 
 namespace {
@@ -352,6 +355,42 @@ void test_log_out_of_domain_is_not_rescued() {
 
 }  // namespace
 
+// A bare negative constant must survive the to_string -> parse_expression round trip as
+// the base of `^` (where `-c ^ 2` would read as -(c^2)), as an exponent, and after `-`.
+void test_negative_constant_round_trip() {
+    const Node c = constant_node(0, -0.757678);
+    const Tree pow_base = {c, constant_node(1, 2.0), binary_node(BinaryOp::Pow)};
+    const Tree square_base = {c, unary_node(UnaryOp::Square)};
+    const Tree pow_exp = {variable_node(0), c, binary_node(BinaryOp::Pow)};
+    const Tree sub_neg = {variable_node(0), c, binary_node(BinaryOp::Sub)};
+    const Tree nested = {c, unary_node(UnaryOp::Square), constant_node(2, 3.0),
+                         binary_node(BinaryOp::Pow)};
+
+    CHECK(to_string(pow_base) == "((-0.757678) ^ 2)");
+    CHECK(to_string(square_base) == "((-0.757678) ^ 2)");
+    CHECK(to_string(pow_exp) == "(x0 ^ -0.757678)");
+    CHECK(to_string(sub_neg) == "(x0 - -0.757678)");
+
+    const double row[1] = {1.7};
+    for (const Tree* t : {&pow_base, &square_base, &pow_exp, &sub_neg, &nested}) {
+        Tree original = *t;
+        reindex_constants(original);
+        const std::string text = to_string(original);
+        Tree parsed;
+        std::string error;
+        CHECK(parse_expression(text, "x0", 0, parsed, error));
+        reindex_constants(parsed);
+        const std::vector<double> oc = initial_constants(original);
+        const std::vector<double> pc = initial_constants(parsed);
+        const double want = evaluate<double>(original, row, oc.data());
+        const double got = evaluate<double>(parsed, row, pc.data());
+        CHECK(std::isnan(want) ? std::isnan(got) : close(want, got, 1e-5 * std::fabs(want) + 1e-12));
+    }
+    Tree pb = pow_base;
+    reindex_constants(pb);
+    CHECK(evaluate<double>(pb, row, initial_constants(pb).data()) > 0.0);
+}
+
 int main() {
     test_linear_value();
     test_exp_value();
@@ -359,6 +398,7 @@ int main() {
     test_count_and_initial_constants();
     test_square_value_and_gradient();
     test_operator_renderings();
+    test_negative_constant_round_trip();
     test_inv_value_and_gradient();
     test_erf_sinh_cosh_value_and_gradient();
     test_pow_value_and_gradient();
