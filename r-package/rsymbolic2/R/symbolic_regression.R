@@ -846,6 +846,16 @@ symbolic_regression.default <- function(
         macro_names,
         macro_bodies
     )
+
+    # The core returns a sentinel when the user interrupted the fit (the C++ frames are
+    # already gone). Re-raise a genuine interrupt condition with public API only: calling
+    # handlers and tryCatch(interrupt = ) see it as for a console Ctrl-C, and with no
+    # handler the abort restart returns to the top level (docs/92 U1).
+    if (isTRUE(result$interrupted)) {
+        signalCondition(structure(list(message = "", call = NULL),
+                                  class = c("interrupt", "condition")))
+        invokeRestart("abort")
+    }
     # Retaining the training data is what makes the R generic vocabulary work on the
     # returned object: fitted(), residuals(), predict() with no newdata, and plot() with
     # no data handed back. lm() keeps the model frame for exactly this reason (docs/81 P2).

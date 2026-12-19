@@ -30,10 +30,6 @@ using namespace cpp11;
 using namespace cpp11::literals;
 using namespace rsymbolic;
 
-// Signals an R interrupt condition exactly as a console Ctrl-C does (declared in
-// R_ext/GraphicsDevice.h; the graphics devices use it for the same purpose).
-extern "C" void Rf_onintr(void);
-
 namespace {
 
 // Cooperative interrupt (docs/92 U1). R_CheckUserInterrupt() longjmps out when an
@@ -291,17 +287,20 @@ cpp11::writable::list symbolic_regression_cpp(
 
     // Hand the columns over rather than copying them; y is copied because the weighted
     // SST for R^2 is computed from it below.
-    // An interrupted fit is a standard R interrupt: no result is returned. The flag is
-    // consumed by R_ToplevelExec, so it is re-raised below once the core has returned.
+    // An interrupted fit is a standard R interrupt: no result is built. The pending flag
+    // is consumed by R_ToplevelExec, so the bridge returns a sentinel and the R wrapper
+    // re-raises the interrupt condition with public API only (docs/92 U1). Returning
+    // normally here also means every C++ object is destroyed before control re-enters R.
     bool interrupted = false;
     opts.cancel_hook = [&interrupted] {
         if (r_interrupt_pending()) interrupted = true;
         return interrupted;
     };
     const SearchResult res = run_evolution(std::move(X_cpp), y_cpp, opts);
-    // Re-raise via cpp11::safe so the unwind runs C++ destructors (no longjmp across our
-    // frames); the partial result `res` is discarded.
-    if (interrupted) cpp11::safe[Rf_onintr]();
+    if (interrupted) {
+        cpp11::writable::list sentinel({"interrupted"_nm = true});
+        return sentinel;
+    }
 
     // Weighted total sum of squares about the weighted mean (unit weights when
     // unweighted), for downstream fit statistics: R^2 = 1 - loss / sst is consistent

@@ -125,13 +125,15 @@ finite result).
   31 islands, `target_loss = 0`: 0.03-0.05 s at 200 rows, 0.05-0.09 s at 5000 rows.
 - **R.** The hook runs `R_CheckUserInterrupt` inside `R_ToplevelExec`, so the longjmp it
   raises on a pending interrupt lands inside `R_ToplevelExec` and never crosses a C++
-  frame. After the core returns, the binding re-raises the interrupt with
-  `cpp11::safe[Rf_onintr]()` (the unwind runs the C++ destructors). Standard R behaviour:
-  the call is interrupted and returns no result; `tryCatch(..., interrupt = )` works.
-  `Rf_onintr` is declared in `R_ext/GraphicsDevice.h` (public header, used by graphics
-  devices); if a future `R CMD check` flags it as non-API, the replacement is
-  re-signalling via `R_CheckUserInterrupt` after leaving the core, which needs the pending
-  flag preserved. There is no automated R test (a real Ctrl-C needs a second process);
+  frame. After the core returns, the bridge destroys everything it built and returns a
+  sentinel list (`list(interrupted = TRUE)`) instead of a result. The R wrapper
+  (`symbolic_regression()`) then signals a genuine condition of class
+  `c("interrupt", "condition")` with `signalCondition()` and calls
+  `invokeRestart("abort")`: calling handlers and `tryCatch(..., interrupt = )` see it as for
+  a console Ctrl-C, and with no handler the abort restart returns to the top level. The
+  call returns no result. This uses public API only; an earlier version re-raised from C++
+  with `Rf_onintr`, which is not part of R's API and may be flagged by `R CMD check`'s
+  non-API entry-point check (R >= 4.5), so it was replaced. There is no automated R test (a real Ctrl-C needs a second process);
   verified manually on Windows by sending `CTRL_C_EVENT` to an `Rscript` child fitting with
   `generations = 200000`: the `interrupt` handler ran, and a later fit in the same session
   worked.
