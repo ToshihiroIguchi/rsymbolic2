@@ -150,3 +150,59 @@ finite result).
   different Pareto members at default thread counts (`n_threads = 1` and the default also
   give different results for the same seed). Worth a separate look at thread-count
   dependence under early stop.
+
+## 5. Fixed-seed non-determinism on FMA-default toolchains (2026-12-19)
+
+**Symptom.** On GitHub's `ubuntu-26.04` runners the Python determinism tests failed in
+4 of 5 full pytest runs: two identical fixed-seed fits in one process returned different
+results (e.g. `n_populations = 1`, `seed = 9`, `warmup_maxsize_by = 0.5` flipped between two
+expressions in 89 of 300 pairs). Local machines never reproduced it.
+
+**Root cause.** Two ingredients, each harmless alone:
+
+1. *FP contraction.* That runner's GCC 15.2 defaults to `-march=x86-64-v3` (FMA enabled),
+   and GCC contracts `a * b + c` into one FMA by default. Our local GCC (and Rtools) default
+   to baseline x86-64, where no FMA instruction exists.
+2. *Alignment-dependent code path.* `sse_current()` (`evolutionary_search.cpp`) returned
+   `kInf` from *inside* its point loop. GCC 15 at `-O3` vectorizes such an early-break loop
+   behind a runtime alignment check on `pred`/`y`
+   (`-fopt-info-vec`: "loop versioned for vectorization to enhance alignment"). The scalar
+   version fused `sse += r * r` into an FMA; the vector version squared in a vector register
+   and added lane by lane, rounding twice. Which version ran depended on where the heap had
+   placed the evaluator's pool, so the same tree with the same constants got an SSE one ulp
+   apart between two fits (a divergence trace on the runner showed exactly that, at the
+   first differing event), and the search trajectory forked.
+
+This explains every earlier observation: `OMP_NUM_THREADS=1`, `taskset`, and the glibc
+tunables only changed the heap layout (the OpenMP scratch pool is sized by the thread
+count), and `-O2`/`RelWithDebInfo` builds do not version this loop, so they were
+deterministic (their different answer is a different, equally deterministic, code
+generation). Threads, LTO and AVX-512 were not involved: a later runner without AVX-512
+(EPYC 7763) reproduced it, `-O3` without LTO reproduced it, and building with
+`-ffp-contract=off` removed it.
+
+**Fix.** The non-finite test in `sse_current()` moved from an early `return` inside the point
+loop to a flag checked once per tile, so the loop is no longer an early-break loop and is not
+versioned on alignment. The returned value is identical (any non-finite residual still yields
+`kInf`; later tiles are still skipped). On toolchains without FMA contraction (Windows/Rtools,
+MSVC, baseline-x86-64 Linux, WASM) the arithmetic is unchanged, so default-path results do not
+move there: the fixed-seed guard tests in ctest, testthat and pytest pass unmodified. On an
+FMA-default toolchain the result is now deterministic (on the runner, always the expression
+the unfixed build returned most often); it can still differ from a non-FMA build of the same
+seed, like the libm differences already accepted between platforms (docs/67).
+
+Not adopted: `-ffp-contract=off` in the build files. It removes the whole class, but
+`R CMD check` reports any `-f...` flag in `PKG_CXXFLAGS` as non-portable, so it could not be
+applied to the R package, and it would change results on FMA-default toolchains. The
+regression test below guards the class instead.
+
+**Regression test.** `test_deterministic_across_heap_layouts` (standalone
+`test_evolutionary_search`) repeats the failing fit 24 times while holding padding blocks of
+varying size to move the heap, and requires every result to equal the first. On the runner
+it failed 3 of 3 times on the unfixed core and passed with the fix; locally it fails on the
+unfixed core when built with `-O3 -march=x86-64-v3` (with or without LTO).
+
+**Evidence on the runner** (diag runs 50480933021 and 50482145702, CI-style
+`pip install ./python`): unfixed 55/200 and 89/300 mismatching `warm` pairs, `verb` pairs
+also mismatching, pytest failing in 4 of 5 runs; fixed 0/300 `warm`, 0/200 `verb`, 0/300 with
+the CI test extras imported first, pytest 5 of 5 passing.
