@@ -94,3 +94,50 @@ seconds). CLAUDE.md's parity rule says match; the cost is user-visible run time.
 **Decided 2026-12-19 by the project owner: keep the early stop.** `target_loss = 1e-10`
 stays the default in C++, R and Python. Recorded as a deliberate divergence in
 `docs/28` §F; `target_loss = 0` gives PySR's full-budget behaviour.
+
+## 4. U1 implemented: cooperative cancel hook
+
+`SearchOptions::cancel_hook` (`std::function<bool()>`, empty by default) lets a host stop a
+running search; the search then winds down exactly like `timeout_seconds` (every stop
+closure fires, the epoch loop ends, the hall of fame built so far is returned as a normal
+finite result).
+
+- **Threading.** The hook is invoked only on the thread that called `run_evolution`:
+  OpenMP thread 0 of the island team (the encountering thread) between generations and
+  inside the constant optimiser's stop polls (throttled to one call per 50 ms), and the
+  caller itself at the epoch serial point after the team has joined (unthrottled). Other
+  workers only read an atomic flag, so a binding may call into R or Python from the hook,
+  and the hook never throws across an OpenMP region (docs/73). With no hook, every poll is
+  a single untaken branch and the search and RNG stream are bit-identical (standalone
+  `test_cancel_hook`: an inert hook gives the same result; the fixed-seed guard tests are
+  unchanged).
+- **Worst-case latency at defaults.** Request to stop is bounded by one constant-optimiser
+  step on thread 0, or, once thread 0 has run out of islands, by the remaining time of the
+  last running island's share of the epoch (28 generations of one island) because nothing
+  polls while thread 0 waits at the barrier. Measured on Windows with all cores, default
+  31 islands, `target_loss = 0`: 0.03-0.05 s at 200 rows, 0.05-0.09 s at 5000 rows.
+- **R.** The hook runs `R_CheckUserInterrupt` inside `R_ToplevelExec`, so the longjmp it
+  raises on a pending interrupt lands inside `R_ToplevelExec` and never crosses a C++
+  frame. After the core returns, the binding re-raises the interrupt with
+  `cpp11::safe[Rf_onintr]()` (the unwind runs the C++ destructors). Standard R behaviour:
+  the call is interrupted and returns no result; `tryCatch(..., interrupt = )` works.
+  `Rf_onintr` is declared in `R_ext/GraphicsDevice.h` (public header, used by graphics
+  devices); if a future `R CMD check` flags it as non-API, the replacement is
+  re-signalling via `R_CheckUserInterrupt` after leaving the core, which needs the pending
+  flag preserved. There is no automated R test (a real Ctrl-C needs a second process);
+  verified manually on Windows by sending `CTRL_C_EVENT` to an `Rscript` child fitting with
+  `generations = 200000`: the `interrupt` handler ran, and a later fit in the same session
+  worked.
+- **Python.** The search runs with the GIL released; the hook re-takes it
+  (`py::gil_scoped_acquire`) and calls `PyErr_CheckSignals()`. A non-zero return (the
+  `KeyboardInterrupt` raised by the Python handler) is recorded, the hook returns true, and
+  after the core returns with the GIL held the binding throws `py::error_already_set()`, so
+  the caller sees `KeyboardInterrupt` and no result. `python/tests/test_interrupt.py` uses
+  `_thread.interrupt_main()` from a timer thread (the same path as Ctrl-C and Jupyter's
+  interrupt; portable) against a fit that would otherwise run for minutes.
+- **WASM.** Unchanged: the hook is left empty and the web GUI keeps its own stop mechanism.
+- **Pre-existing, not part of U1.** `test_verbosity_does_not_change_result` fails in about
+  2% of runs on the unmodified base too: two identical fixed-seed fits occasionally return
+  different Pareto members at default thread counts (`n_threads = 1` and the default also
+  give different results for the same seed). Worth a separate look at thread-count
+  dependence under early stop.

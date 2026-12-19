@@ -346,6 +346,20 @@ struct SearchOptions {
     // Left unset by the R and Python bindings for now (docs/53); only the WASM binding
     // wires it, for the web GUI's live Pareto chart.
     std::function<void(const ProgressSnapshot&)> progress_callback;
+
+    // Optional cooperative cancel hook (docs/92 U1). Returns true to ask the search to stop;
+    // the search then winds down exactly as it does on timeout_seconds (every stop closure
+    // fires, the epoch loop ends, the hall of fame built so far is returned as a normal,
+    // finite result). The hook is ONLY ever called on the thread that called run_evolution
+    // (OpenMP thread 0 of the island team, or the caller itself after the team has joined),
+    // never from another worker, so a binding may call into R / Python from it. It is polled
+    // (a) at the epoch serial point after every island has joined, and (b) from thread 0
+    // between generations / constant-optimiser steps, throttled to at most once per 50 ms, so
+    // the latency from a request to the stop is bounded by one LM step on the slowest island
+    // rather than a whole epoch. The hook must not throw: an exception escaping it from
+    // inside the parallel region would call std::terminate (docs/73). It consumes no RNG and
+    // touches no search state; empty (the default) leaves the run bit-identical.
+    std::function<bool()> cancel_hook;
 };
 
 // PySR `warmup_maxsize_by` (SR.jl get_cur_maxsize, SearchUtils.jl 1.11.0). Returns the size

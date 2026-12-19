@@ -74,6 +74,10 @@ if(RSYMBOLIC2_BUILD_TESTS)
     add_core_test(unit_parser              tests/test_unit_parser.cpp)
     add_core_test(dimensional_analysis     tests/test_dimensional_analysis.cpp)
     set_tests_properties(progress_callback PROPERTIES TIMEOUT 60)
+    # Cooperative cancel hook (docs/92 U1): inert-hook bit-identity, early stop with a
+    # valid result, and calling-thread-only invocation.
+    add_core_test(cancel_hook              tests/test_cancel_hook.cpp)
+    set_tests_properties(cancel_hook PROPERTIES TIMEOUT 120)
 
     # benchmark_quick uses the benchmark harness, not just core.
     add_executable(test_benchmark_quick tests/test_benchmark_quick.cpp)
