@@ -263,3 +263,13 @@ per-thread semantics are unreliable for libgomp worker threads inside a loaded D
 Windows/MinGW — two islands then shared one buffer and raced, corrupting the heap (R
 fast-fail 0xC0000409 under multi-island). The scratch is now owned by the `Island`
 (inherently per-worker, reused per call), removing the data race without per-call churn.
+
+## F. Deliberate, user-approved divergences from PySR defaults
+
+Each row is a default the project owner chose, with the trade-off stated, to keep on purpose
+instead of matching PySR. They are design decisions, not parity bugs; reviews should not
+re-raise them unless the stated reason no longer holds.
+
+| setting | PySR default | rsymbolic2 default | decided | reason |
+|---|---|---|---|---|
+| early stop (`target_loss`) | `early_stop_condition=None` (always runs the full budget) | `target_loss = 1e-10` (stop once the best loss falls below it) | 2026-12-19 (`docs/92` C5) | Matching PySR makes every exactly-solvable problem run all 2800 generations (minutes instead of seconds). The stop only fires at floating-point-noise loss, where further search cannot improve the fit; the search up to that point is unchanged. Set `target_loss = 0` to run the full PySR budget. |
