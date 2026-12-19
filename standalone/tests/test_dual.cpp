@@ -131,11 +131,49 @@ void test_pow_guarded() {
     // survive that PySR discards.
     Dual bad = rsymbolic::pow(Dual(-2.0, 1.0), Dual(1.5, 0.0));
     CHECK(std::isnan(bad.value));
-    CHECK(std::isfinite(bad.deriv));  // derivative stays 0 off the x>0 branch
+    CHECK(std::isfinite(bad.deriv));  // derivative stays 0 where the value is NaN
 
     // x==0, y<0 -> NaN (IEEE pow would give +Inf; SR.jl special-cases this one)
     Dual zneg = rsymbolic::pow(Dual(0.0, 1.0), Dual(-1.0, 0.0));
     CHECK(std::isnan(zneg.value));
+}
+
+// dp/dx of safe_pow where the base is <= 0 but the value is finite (docs/69 section 8):
+// compared with central finite differences, then the dp/dy convention (0 for x <= 0) and
+// the x > 0 regression. The derivative used to be 0 for every x <= 0.
+void test_pow_nonpositive_base_derivative() {
+    const double h = 1e-6;
+    // Negative base with integer exponents, and x == 0 with y = 1, 2, 3.
+    for (double y : {2.0, 3.0, -1.0, -2.0, 1.0}) {
+        for (double x0 : {-3.5, -1.2, -0.25}) {
+            const double an = rsymbolic::pow(Dual(x0, 1.0), Dual(y, 0.0)).deriv;
+            const double fd = (rsymbolic::pow(x0 + h, y) - rsymbolic::pow(x0 - h, y)) / (2.0 * h);
+            CHECK(std::fabs(an - fd) < 1e-5 * (1.0 + std::fabs(fd)));
+            CHECK(an != 0.0);
+        }
+    }
+    CHECK(rsymbolic::pow(Dual(0.0, 1.0), Dual(1.0, 0.0)).deriv == 1.0);
+    CHECK(rsymbolic::pow(Dual(0.0, 1.0), Dual(2.0, 0.0)).deriv == 0.0);
+    CHECK(rsymbolic::pow(Dual(0.0, 1.0), Dual(3.0, 0.0)).deriv == 0.0);
+    // y == 0 is the constant 1.
+    CHECK(rsymbolic::pow(Dual(-2.0, 1.0), Dual(0.0, 0.0)).deriv == 0.0);
+    CHECK(rsymbolic::pow(Dual(0.0, 1.0), Dual(0.0, 0.0)).deriv == 0.0);
+    // Infinite slope at 0 for 0 < y < 1: carried as 0, never Inf/NaN.
+    CHECK(rsymbolic::pow(Dual(0.0, 1.0), Dual(0.5, 0.0)).deriv == 0.0);
+    // Exact value: d/dx x^3 at -2 is 12.
+    CHECK(close(rsymbolic::pow(Dual(-2.0, 1.0), Dual(3.0, 0.0)).deriv, 12.0));
+    // dp/dy convention: 0 for x <= 0 (log undefined); the exponent seed is ignored.
+    CHECK(rsymbolic::pow(Dual(-2.0, 0.0), Dual(3.0, 1.0)).deriv == 0.0);
+    CHECK(rsymbolic::pow(Dual(0.0, 0.0), Dual(2.0, 1.0)).deriv == 0.0);
+    // x > 0 regression: both partials vs central finite differences.
+    for (double x0 : {0.5, 2.0}) {
+        for (double y0 : {1.7, -0.6}) {
+            const Dual p = rsymbolic::pow(Dual(x0, 1.0), Dual(y0, 1.0));
+            const double fdx = (rsymbolic::pow(x0 + h, y0) - rsymbolic::pow(x0 - h, y0)) / (2.0 * h);
+            const double fdy = (rsymbolic::pow(x0, y0 + h) - rsymbolic::pow(x0, y0 - h)) / (2.0 * h);
+            CHECK(std::fabs(p.deriv - (fdx + fdy)) < 1e-5 * (1.0 + std::fabs(fdx + fdy)));
+        }
+    }
 }
 
 // erf/sinh/cosh: AD vs central finite differences at several points (the standing rule
@@ -192,6 +230,7 @@ int main() {
     test_erf_sinh_cosh();
     test_pow_std_branch();
     test_pow_guarded();
+    test_pow_nonpositive_base_derivative();
 
     if (g_failures == 0) {
         std::printf("All %d checks passed\n", g_checks);

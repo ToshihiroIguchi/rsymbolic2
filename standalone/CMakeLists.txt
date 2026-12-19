@@ -74,6 +74,10 @@ if(RSYMBOLIC2_BUILD_TESTS)
     add_core_test(unit_parser              tests/test_unit_parser.cpp)
     add_core_test(dimensional_analysis     tests/test_dimensional_analysis.cpp)
     set_tests_properties(progress_callback PROPERTIES TIMEOUT 60)
+    # Cooperative cancel hook (docs/92 U1): inert-hook bit-identity, early stop with a
+    # valid result, and calling-thread-only invocation.
+    add_core_test(cancel_hook              tests/test_cancel_hook.cpp)
+    set_tests_properties(cancel_hook PROPERTIES TIMEOUT 120)
 
     # benchmark_quick uses the benchmark harness, not just core.
     add_executable(test_benchmark_quick tests/test_benchmark_quick.cpp)
@@ -86,6 +90,12 @@ if(RSYMBOLIC2_BUILD_TESTS)
     target_link_libraries(test_island_model PRIVATE rsymbolic2_bench)
     add_test(NAME island_model COMMAND test_island_model)
     set_tests_properties(island_model PROPERTIES TIMEOUT 120)
+
+    # seed = 0 draws a nonzero entropy seed, reported as seed_used; seed_used reproduces the run.
+    add_executable(test_seed_entropy tests/test_seed_entropy.cpp)
+    target_link_libraries(test_seed_entropy PRIVATE rsymbolic2_bench)
+    add_test(NAME seed_entropy COMMAND test_seed_entropy)
+    set_tests_properties(seed_entropy PROPERTIES TIMEOUT 120)
 
     # warmup_maxsize_by: get_cur_maxsize formula + off-path regression + warmup determinism.
     add_executable(test_warmup_maxsize tests/test_warmup_maxsize.cpp)

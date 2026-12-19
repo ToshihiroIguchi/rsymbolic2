@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 
 namespace rsymbolic {
 
@@ -80,13 +81,19 @@ struct Dimension {
 
     // Raise to the rational power p/q (used by the parser for exponents like m^(1/2)).
     // Exact only when p*exponent is divisible by q for every axis; returns false
-    // otherwise. q must be non-zero (the parser guarantees this).
+    // otherwise, and also when the result does not fit the int32 numerator (overflow is
+    // reported as failure rather than silently wrapping). q must be non-zero (the parser
+    // guarantees this).
     bool pow_rational(int p, int q, Dimension& out) const {
         Dimension r;
         for (int i = 0; i < N; ++i) {
             const long long v = static_cast<long long>(num[i]) * p;
             if (v % q != 0) return false;
-            r.num[i] = static_cast<std::int32_t>(v / q);
+            const long long w = v / q;
+            if (w > std::numeric_limits<std::int32_t>::max() ||
+                w < std::numeric_limits<std::int32_t>::min())
+                return false;
+            r.num[i] = static_cast<std::int32_t>(w);
         }
         out = r;
         return true;

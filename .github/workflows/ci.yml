@@ -43,20 +43,27 @@ jobs:
   # language packages compile, so it fails fastest and most informatively.
   # -------------------------------------------------------------------------------
   core:
-    name: C++ core (${{ matrix.os }})
+    name: C++ core (${{ matrix.os }}, ${{ matrix.openmp && 'OpenMP' || 'no OpenMP' }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        openmp: [true, false]
     steps:
       - uses: actions/checkout@v7
 
       # cmake/CoreSources.cmake checks its list against the .cpp files actually in
       # src/ during this step, so a core file added without being listed stops here
       # rather than failing at link time (docs/86).
+      #
+      # The openmp=false variant makes find_package(OpenMP) fail, so the core is built
+      # and tested through its serial fallback -- the path CRAN binaries without OpenMP
+      # (notably macOS) take, which CLAUDE.md requires to be correct and complete.
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          ${{ !matrix.openmp && '-DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=ON' || '' }}
 
       - name: Build
         run: cmake --build build --config Release --parallel

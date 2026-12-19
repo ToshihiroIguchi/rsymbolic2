@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "rsymbolic/evolution/constraints.hpp"
 #include "rsymbolic/evolution/mutation.hpp"
 #include "rsymbolic/evolution/mutation_weights.hpp"
 #include "rsymbolic/evolution/random_tree.hpp"
@@ -386,6 +387,74 @@ void test_rotate_is_order_stable() {
     CHECK(got == again);
 }
 
+// SR.jl next_generation (Mutate.jl:150-205): maxdepth rejects a too-deep mutated child, and the
+// SAME sampled mutation kind is retried (up to 10 attempts) until a child passes.
+void test_mutate_checked_depth_and_retries() {
+    SearchSpace space;
+    space.binary_ops = {BinaryOp::Add};
+    space.num_features = 1;
+    space.max_nodes = 30;
+
+    // ((x0 + c0) + x0): depth 3, size 5.
+    Tree parent;
+    parent.push_back(variable_node(0));
+    parent.push_back(constant_node(0, 1.0));
+    parent.push_back(binary_node(BinaryOp::Add));
+    parent.push_back(variable_node(0));
+    parent.push_back(binary_node(BinaryOp::Add));
+    CHECK(tree_depth(parent) == 3);
+
+    MutationWeights only_add{};
+    only_add.mutate_constant = only_add.mutate_operator = only_add.swap_operands = 0.0;
+    only_add.rotate_tree = only_add.insert_node = only_add.delete_node = 0.0;
+    only_add.do_nothing = only_add.simplify = only_add.randomize = 0.0;
+    only_add.add_node = 1.0;
+
+    // max_depth == max_nodes (PySR default): every add_node child passes on attempt 1.
+    space.max_depth = 30;
+    for (int trial = 0; trial < 100; ++trial) {
+        std::mt19937_64 rng(static_cast<std::uint64_t>(trial + 100));
+        Tree child;
+        CHECK(mutate_checked(parent, child, space, rng, 0.5, only_add, 0.00743));
+        CHECK(static_cast<int>(child.size()) > static_cast<int>(parent.size()));
+    }
+
+    // max_depth == 3: add_node (50% prepend = always depth 4; 50% append = depth 4 on the two
+    // deepest leaves, depth 3 on the shallow x0) passes only ~1/6 of attempts. No accepted
+    // child may exceed the depth; ten attempts rescue far more breeds than one.
+    space.max_depth = 3;
+    int ok1 = 0, ok10 = 0;
+    const int trials = 300;
+    for (int trial = 0; trial < trials; ++trial) {
+        Tree c1, c10;
+        std::mt19937_64 r1(static_cast<std::uint64_t>(trial + 900));
+        std::mt19937_64 r10(static_cast<std::uint64_t>(trial + 900));
+        if (mutate_checked(parent, c1, space, r1, 0.5, only_add, 0.00743, 1)) {
+            ++ok1;
+            CHECK(tree_depth(c1) <= 3);
+        }
+        if (mutate_checked(parent, c10, space, r10, 0.5, only_add, 0.00743, 10)) {
+            ++ok10;
+            CHECK(tree_depth(c10) <= 3);
+        }
+    }
+    CHECK(ok1 < trials / 2);           // single attempt: mostly rejected (~17%)
+    CHECK(ok10 > (trials * 7) / 10);   // ten attempts: ~84% succeed
+    CHECK(ok10 > ok1);
+
+    // A parent already at the limit with only growth available can never pass: false, no throw.
+    space.max_depth = 2;
+    Tree leafy;
+    leafy.push_back(variable_node(0));
+    leafy.push_back(constant_node(0, 1.0));
+    leafy.push_back(binary_node(BinaryOp::Add));
+    for (int trial = 0; trial < 50; ++trial) {
+        std::mt19937_64 rng(static_cast<std::uint64_t>(trial + 50));
+        Tree child;
+        CHECK(!mutate_checked(leafy, child, space, rng, 0.5, only_add, 0.00743));
+    }
+}
+
 int main() {
     test_rotate_deep_unary_chain();
     test_rotate_is_order_stable();
@@ -406,6 +475,7 @@ int main() {
     test_delete_randomizes_leaf_same_size();
     test_mutate_constant_multiplicative_kernel();
     test_mutate_constant_infeasible();
+    test_mutate_checked_depth_and_retries();
 
     if (g_failures == 0) {
         std::printf("All %d checks passed\n", g_checks);

@@ -220,10 +220,15 @@ design_matrix <- function(object, newdata) {
                  paste(all.vars(object$terms), collapse = ", "),
                  ". Columns are matched by name, which a matrix cannot provide.")
         }
-        X <- as.matrix(stats::model.frame(object$terms, newdata))
+        # na.pass: an incomplete row yields NA predictions (as the matrix path does)
+        # instead of being dropped, which would misalign the result with newdata.
+        X <- as.matrix(stats::model.frame(object$terms, newdata, na.action = stats::na.pass))
     } else {
         X <- as.matrix(newdata)
     }
+    # Same 0/1 promotion as the fit path, so a logical indicator column fitted is also
+    # accepted when predicting.
+    if (is.logical(X)) storage.mode(X) <- "double"
     p <- object$n_features
     if (is.null(p)) {
         stop("object$n_features is missing. Re-fit using the current version of symbolic_regression().")

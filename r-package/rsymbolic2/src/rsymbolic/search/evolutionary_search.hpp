@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -77,6 +78,9 @@ struct SearchOptions {
     // set per island in run_evolution so each island's restart stream is deterministic and
     // thread-count independent. Field order: {seed, n_restarts, max_iterations, perturbation_scale}.
     OptimizerConfig optimizer_config{0, 2, 8, 0.5};
+    // RNG seed. 0 means "non-deterministic" (PySR random_state=None): run_evolution draws a
+    // fresh nonzero seed from the OS entropy source and reports it as SearchResult::seed_used,
+    // so any run can be reproduced by passing that value back. A nonzero seed is used as is.
     std::uint64_t seed = 0;
     double target_loss = 1e-10;         // early stop once the best loss is below this
     // PySR `early_stop_condition` (float form): an additional early-stop loss threshold,
@@ -345,6 +349,20 @@ struct SearchOptions {
     // Left unset by the R and Python bindings for now (docs/53); only the WASM binding
     // wires it, for the web GUI's live Pareto chart.
     std::function<void(const ProgressSnapshot&)> progress_callback;
+
+    // Optional cooperative cancel hook (docs/92 U1). Returns true to ask the search to stop;
+    // the search then winds down exactly as it does on timeout_seconds (every stop closure
+    // fires, the epoch loop ends, the hall of fame built so far is returned as a normal,
+    // finite result). The hook is ONLY ever called on the thread that called run_evolution
+    // (OpenMP thread 0 of the island team, or the caller itself after the team has joined),
+    // never from another worker, so a binding may call into R / Python from it. It is polled
+    // (a) at the epoch serial point after every island has joined, and (b) from thread 0
+    // between generations / constant-optimiser steps, throttled to at most once per 50 ms, so
+    // the latency from a request to the stop is bounded by one LM step on the slowest island
+    // rather than a whole epoch. The hook must not throw: an exception escaping it from
+    // inside the parallel region would call std::terminate (docs/73). It consumes no RNG and
+    // touches no search state; empty (the default) leaves the run bit-identical.
+    std::function<bool()> cancel_hook;
 };
 
 // PySR `warmup_maxsize_by` (SR.jl get_cur_maxsize, SearchUtils.jl 1.11.0). Returns the size
@@ -398,6 +416,10 @@ struct SearchResult {
     // fixed seed yields the same string on every run.
     std::string expression_simplified;
     std::vector<PopMember> pareto_front;
+    // The seed the search actually used: options.seed when it was nonzero, otherwise the
+    // nonzero value drawn from entropy (see SearchOptions::seed). Always nonzero and below
+    // 2^53, so it round-trips exactly through the R/JS double and the Python int.
+    std::uint64_t seed_used = 0;
     // Index into pareto_front of the recommended ("best") accuracy/complexity trade-off
     // (PySR model_selection="best"; see select_best). 0 when the front is empty.
     int best_index = 0;
@@ -452,5 +474,23 @@ SearchResult run_evolution(FeatureColumns X,
 SearchResult run_evolution(const std::vector<std::vector<double>>& X,
                            const std::vector<double>& y,
                            const SearchOptions& options);
+
+// Search internals exposed ONLY so the unit tests can pin them down; not part of the public API.
+namespace detail {
+
+// SR.jl Population.jl:139 tournament factor exp(scaling * frequency), with no behavioural
+// clamp. The exponent is capped at 700 purely to keep the double result finite (exp overflows
+// at ~709.78); see adjusted_cost in evolutionary_search.cpp.
+double adaptive_parsimony_factor(double scaling, double frequency);
+
+// SR.jl Migration.jl::migrate! for one destination: draw poisson(|dst| * frac) migrants and
+// overwrite uniformly random slots with uniformly random members of `pool`, resetting each
+// migrant's birth stamp from the DESTINATION island's counter `next_birth` (reset_birth!,
+// Migration.jl:35 / PopMember.jl:159), in injection order. The stamps are what regularised
+// evolution's "replace the oldest" reads, so a migrant is the youngest member on arrival.
+void inject_migrants(std::vector<PopMember>& dst_pop, const std::vector<PopMember>& pool,
+                     double frac, std::mt19937_64& rng, std::uint64_t& next_birth);
+
+}  // namespace detail
 
 }  // namespace rsymbolic

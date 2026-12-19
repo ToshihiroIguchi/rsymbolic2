@@ -13,6 +13,8 @@
 
 #include <cmath>
 
+#include <R_ext/Utils.h>  // R_CheckUserInterrupt
+
 #include "rsymbolic/evolution/macro_op.hpp"
 #include "rsymbolic/evolution/mutation_weights.hpp"
 #include "rsymbolic/evolution/search_space.hpp"
@@ -29,6 +31,16 @@ using namespace cpp11::literals;
 using namespace rsymbolic;
 
 namespace {
+
+// Cooperative interrupt (docs/92 U1). R_CheckUserInterrupt() longjmps out when an
+// interrupt is pending, which must never cross C++ frames (and here would also cross an
+// OpenMP region). R_ToplevelExec runs it behind its own top-level context: on an interrupt
+// the longjmp lands inside R_ToplevelExec, which returns FALSE; only this plain C function
+// (no destructors) is skipped. The core calls the hook from the calling (main) thread
+// only, so touching R here is legitimate.
+void check_interrupt_c(void*) { R_CheckUserInterrupt(); }
+
+bool r_interrupt_pending() { return R_ToplevelExec(check_interrupt_c, nullptr) == FALSE; }
 
 // Overlay a named numeric vector (e.g. c(insert_node = 6, rotate_tree = 5)) onto a
 // MutationWeights, leaving unnamed/absent fields at their PySR defaults. Unknown names
@@ -275,7 +287,20 @@ cpp11::writable::list symbolic_regression_cpp(
 
     // Hand the columns over rather than copying them; y is copied because the weighted
     // SST for R^2 is computed from it below.
+    // An interrupted fit is a standard R interrupt: no result is built. The pending flag
+    // is consumed by R_ToplevelExec, so the bridge returns a sentinel and the R wrapper
+    // re-raises the interrupt condition with public API only (docs/92 U1). Returning
+    // normally here also means every C++ object is destroyed before control re-enters R.
+    bool interrupted = false;
+    opts.cancel_hook = [&interrupted] {
+        if (r_interrupt_pending()) interrupted = true;
+        return interrupted;
+    };
     const SearchResult res = run_evolution(std::move(X_cpp), y_cpp, opts);
+    if (interrupted) {
+        cpp11::writable::list sentinel({"interrupted"_nm = true});
+        return sentinel;
+    }
 
     // Weighted total sum of squares about the weighted mean (unit weights when
     // unweighted), for downstream fit statistics: R^2 = 1 - loss / sst is consistent
@@ -378,7 +403,9 @@ cpp11::writable::list symbolic_regression_cpp(
         "n_obs"_nm                 = static_cast<int>(y_cpp.size()),
         "sst"_nm                   = sst,
         "n_evals"_nm               = static_cast<double>(res.n_evals),
-        "eval_counts"_nm           = eval_counts
+        "eval_counts"_nm           = eval_counts,
+        // Below 2^53 by construction, so the double is exact.
+        "seed_used"_nm             = static_cast<double>(res.seed_used)
     });
     result.attr("class") = "rsymbolic2";
     return result;

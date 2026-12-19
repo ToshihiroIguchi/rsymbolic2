@@ -7,7 +7,11 @@
 //      (n_populations=4, omp_set_num_threads(1) vs (4) => identical expression).
 //   4. HallOfFame::merge is correct.
 
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <random>
+#include <vector>
 #include <string>
 
 #ifdef _OPENMP
@@ -153,6 +157,60 @@ int main() {
         // Complexity 7 -> 3.0 but 3.0 > 0.5, so excluded.
         CHECK(front.size() == 1);
         CHECK(front[0].loss == 0.5 && front[0].complexity == 3);
+    }
+
+    // -----------------------------------------------------------------
+    // Gate 5 (C1): a migrant gets a FRESH birth stamp from the destination island's counter
+    // (SR.jl Migration.jl reset_birth!), not the stamp it carried from its source island.
+    // -----------------------------------------------------------------
+    {
+        Tree dummy;
+        std::vector<PopMember> dst;
+        for (int i = 0; i < 20; ++i) {
+            PopMember m{dummy, 1.0, 3};
+            m.birth = static_cast<std::uint64_t>(i);   // ages 0..19
+            dst.push_back(m);
+        }
+        std::vector<PopMember> pool;
+        for (int i = 0; i < 3; ++i) {
+            PopMember m{dummy, 0.1, 5};
+            m.birth = 0;                               // stale: older than every dst member
+            pool.push_back(m);
+        }
+        std::uint64_t next_birth = 1000;
+        std::mt19937_64 rng(7);
+        detail::inject_migrants(dst, pool, /*frac=*/0.5, rng, next_birth);
+
+        std::size_t migrants = 0;
+        for (const PopMember& m : dst) {
+            if (m.complexity != 5) continue;   // a migrant
+            ++migrants;
+            CHECK(m.birth >= 1000);            // fresh stamp, never the stale 0
+            CHECK(m.birth < next_birth);
+        }
+        CHECK(migrants > 0);
+        CHECK(next_birth > 1000);              // counter advanced once per injection
+        // The oldest member is therefore a non-migrant (regularised evolution replaces it).
+        std::size_t oldest = 0;
+        for (std::size_t i = 1; i < dst.size(); ++i)
+            if (dst[i].birth < dst[oldest].birth) oldest = i;
+        CHECK(dst[oldest].complexity == 3);
+    }
+
+    // -----------------------------------------------------------------
+    // Gate 6 (C2): the adaptive-parsimony factor is exp(scaling * frequency) with no clamp at
+    // exp(50) (SR.jl Population.jl:139); only a double-overflow guard remains.
+    // -----------------------------------------------------------------
+    {
+        using detail::adaptive_parsimony_factor;
+        CHECK(adaptive_parsimony_factor(1040.0, 0.0) == 1.0);
+        // PySR default scaling 1040, a size holding 20% of the mass: exponent 208 >> 50.
+        CHECK(adaptive_parsimony_factor(1040.0, 0.2) == std::exp(208.0));
+        CHECK(adaptive_parsimony_factor(1040.0, 0.2) > std::exp(50.0) * 1e60);
+        // Ordering among heavily-represented sizes is preserved (a clamp would tie them).
+        CHECK(adaptive_parsimony_factor(1040.0, 0.15) < adaptive_parsimony_factor(1040.0, 0.2));
+        // Overflow guard: finite even where exp(1040) would be inf.
+        CHECK(std::isfinite(adaptive_parsimony_factor(1040.0, 1.0)));
     }
 
     if (g_failures == 0) {

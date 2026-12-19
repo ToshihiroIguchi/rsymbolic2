@@ -137,3 +137,78 @@ test_that("ordinary data raises none of the degeneracy warnings", {
                             population_size = 6L, verbosity = 0L),
         NA)
 })
+
+# ---- audit fixes: formula NA/logical, option validation, y type, seed ---------------------
+
+quick_fit <- function(...) {
+  X <- matrix(seq(-3, 3, length.out = 10), ncol = 1)
+  y <- 2 * X[, 1] + 1
+  symbolic_regression(X, y, generations = 2L, n_populations = 2L, n_threads = 1L,
+                      verbosity = 0L, seed = 1L, ...)
+}
+
+test_that("formula fit reports NA rows instead of dropping them", {
+  d <- data.frame(a = seq(-3, 3, length.out = 10))
+  d$y <- 2 * d$a + 1
+  d$a[3] <- NA
+  expect_error(symbolic_regression(y ~ a, data = d), "X must not contain")
+  d2 <- data.frame(a = seq(-3, 3, length.out = 10)); d2$y <- 2 * d2$a; d2$y[2] <- NA
+  expect_error(symbolic_regression(y ~ a, data = d2), "y must not contain")
+})
+
+test_that("formula predict propagates NA rather than dropping rows", {
+  d <- data.frame(a = seq(-3, 3, length.out = 10))
+  d$y <- 2 * d$a + 1
+  fit <- symbolic_regression(y ~ a, data = d, generations = 2L, n_populations = 2L,
+                             n_threads = 1L, verbosity = 0L, seed = 1L)
+  nd <- data.frame(a = c(1, NA, 2))
+  p <- predict(fit, nd)
+  expect_length(p, 3L)
+  expect_true(is.na(p[2]))
+  expect_false(anyNA(p[c(1, 3)]))
+})
+
+test_that("formula method accepts a logical predictor like the default method", {
+  d <- data.frame(a = seq(-3, 3, length.out = 10), flag = rep(c(TRUE, FALSE), 5))
+  d$y <- 2 * d$a + as.numeric(d$flag)
+  fit <- symbolic_regression(y ~ a + flag, data = d, generations = 2L, n_populations = 2L,
+                             n_threads = 1L, verbosity = 0L, seed = 1L)
+  expect_equal(fit$n_features, 2L)
+  expect_error(symbolic_regression(y ~ a + g, data = transform(d, g = "u"),
+                                   generations = 2L), "non-numeric")
+})
+
+test_that("numeric options are validated before reaching the core", {
+  expect_error(quick_fit(crossover_probability = NA_real_), "crossover_probability")
+  expect_error(quick_fit(crossover_probability = 1.5),     "crossover_probability")
+  expect_error(quick_fit(optimize_probability = -0.1),     "optimize_probability")
+  expect_error(quick_fit(tournament_selection_p = 2),      "tournament_selection_p")
+  expect_error(quick_fit(fraction_replaced_hof = NaN),     "fraction_replaced_hof")
+  expect_error(quick_fit(parsimony = NA_real_),            "parsimony")
+  expect_error(quick_fit(timeout_seconds = -1),            "timeout_seconds")
+  expect_error(quick_fit(timeout_seconds = NA_real_),      "timeout_seconds")
+  expect_error(quick_fit(max_evals = -5),                  "max_evals")
+  expect_error(quick_fit(target_loss = NaN),               "target_loss")
+  expect_error(quick_fit(simplify = NA),                   "simplify")
+  expect_error(quick_fit(should_optimize_constants = NA),  "should_optimize_constants")
+  expect_error(quick_fit(batching = NA),                   "batching")
+  expect_error(quick_fit(population_size = 2.7),           "population_size")
+  expect_error(quick_fit(generations = 2.5),               "generations")
+  expect_error(quick_fit(batch_size = 1.5, batching = TRUE), "batch_size")
+  expect_error(quick_fit(n_threads = 1.5),                 "n_threads")
+})
+
+test_that("a non-numeric y is rejected", {
+  X <- matrix(seq(-3, 3, length.out = 6), ncol = 1)
+  expect_error(symbolic_regression(X, c("1", "2", "3", "4", "5", "6")),
+               "y must be numeric")
+})
+
+test_that("seed must be a single whole number in [0, 2^53]", {
+  expect_error(quick_fit(seed = NA_real_), "seed")
+  expect_error(quick_fit(seed = -1),       "seed")
+  expect_error(quick_fit(seed = 1.5),      "seed")
+  expect_error(quick_fit(seed = 2^53 + 2), "seed")
+  expect_error(quick_fit(seed = Inf),      "seed")
+  expect_error(quick_fit(seed = c(1, 2)),  "seed")
+})

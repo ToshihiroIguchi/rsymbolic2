@@ -7,6 +7,8 @@
 
 #include <utility>
 
+#include "rsymbolic/evolution/constraints.hpp"
+
 namespace rsymbolic {
 
 namespace {
@@ -51,7 +53,7 @@ Tree subtree_crossover(const Tree& pa, const Tree& pb,
 
 CrossoverChildren subtree_crossover_pair(const Tree& pa, const Tree& pb,
                                          std::mt19937_64& rng, int max_nodes,
-                                         int max_tries) {
+                                         int max_tries, int max_depth) {
     if (pa.empty() || pb.empty()) return {Tree{}, Tree{}, false};
 
     std::uniform_int_distribution<std::size_t> pick_a(0, pa.size() - 1);
@@ -67,9 +69,9 @@ CrossoverChildren subtree_crossover_pair(const Tree& pa, const Tree& pb,
         Tree c1 = splice_subtree(pa, a_start, a_end, pb, b_start, b_end);  // pa: a-subtree <- b
         Tree c2 = splice_subtree(pb, b_start, b_end, pa, a_start, a_end);  // pb: b-subtree <- a
 
-        // SR.jl breeds until BOTH children satisfy the constraints (here: the size cap).
-        if (static_cast<int>(c1.size()) <= max_nodes &&
-            static_cast<int>(c2.size()) <= max_nodes) {
+        // SR.jl breeds until BOTH children satisfy the constraints (size cap and maxdepth).
+        if (satisfies_constraints(c1, max_nodes, max_depth) &&
+            satisfies_constraints(c2, max_nodes, max_depth)) {
             reindex_constants(c1);
             reindex_constants(c2);
             return {std::move(c1), std::move(c2), true};

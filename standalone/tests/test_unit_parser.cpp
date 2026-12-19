@@ -99,6 +99,26 @@ void test_errors() {
 
 }  // namespace
 
+// Huge exponents must be reported as the same invalid_argument as other malformed
+// units (std::stoi would throw out_of_range) and must never wrap int32 silently.
+void test_exponent_overflow() {
+    CHECK(throws("m^99999999999"));
+    CHECK(throws("m^(99999999999/2)"));
+    CHECK(throws("m^(1/99999999999)"));
+    CHECK(throws("m^100000"));     // 25200 * 100000 > INT32_MAX
+    CHECK(throws("m^-100000"));
+    CHECK(throws("m^80000*m^80000"));  // each factor fits, the product does not
+    CHECK(throws("m^80000/m^-80000"));
+    CHECK(parse_unit("m^80000") == make_dim(0, 80000, 0, 0, 0, 0, 0));
+
+    Dimension d = make_dim(0, 1, 0, 0, 0, 0, 0);
+    Dimension out;
+    CHECK(!d.pow_rational(100000, 1, out));
+    CHECK(!d.pow_rational(-100000, 1, out));
+    CHECK(d.pow_rational(80000, 1, out));
+    CHECK(out == make_dim(0, 80000, 0, 0, 0, 0, 0));
+}
+
 int main() {
     test_base_units();
     test_dimensionless();
@@ -107,6 +127,7 @@ int main() {
     test_prefixes_inert();
     test_utf8_aliases();
     test_errors();
+    test_exponent_overflow();
 
     if (g_failures == 0) {
         std::printf("All %d checks passed\n", g_checks);

@@ -70,7 +70,13 @@ void test_recovers_linear() {
     // opt-in features (macro operators, new operators nobody selected) must be inert at
     // their defaults (CLAUDE.md "Opt-in high-accuracy options"). If you are here because
     // this failed, do not update the string until you can explain why the stream moved.
-    CHECK(result.expression == "(((x0 * 1.5) + x0) + 1.7)");
+    //
+    // Updated for the PySR-parity search fixes (docs/29 C1-C4). This problem sets max_depth = 3,
+    // which the search now ENFORCES (SR.jl check_constraints, C3): the previous string
+    // "(((x0 * 1.5) + x0) + 1.7)" has depth 4 and is no longer reachable, so the stream had to
+    // move. The new string has depth 3 (the sibling checks above - loss < 1e-6, a non-empty
+    // front - are unchanged).
+    CHECK(result.expression == "((x0 + 1.7) + (x0 * 1.5))");
 }
 
 // Discover a genuinely nonlinear structure: y = a*exp(b*x). Unlike the linear case,
@@ -226,6 +232,10 @@ void test_weighted_search_recovers_line() {
     w[5] = 0.0;     // excluded from the fit
 
     SearchOptions options = line_options();
+    // line_options() caps depth at 3, which is now enforced as PySR's maxdepth (docs/29 C3).
+    // This test is about weights, not tree depth, so use the PySR default depth (30) rather
+    // than depend on a seed-luck search inside a depth-3 box.
+    options.space.max_depth = 30;
     options.weights = w;
     const SearchResult result = run_evolution(X, y, options);
 

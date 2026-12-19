@@ -104,7 +104,13 @@ values, so those are "PySR's defaults".
   the *same* `exp(1040·0.033)` factor, which cancels in the ranking. The penalty acts on
   **relative** frequency differences, exponentially pushing the population toward a
   uniform spread over complexities. (Overflow only if one size holds >`709/1040≈0.68`
-  of the mass; SR.jl clamps nothing — it relies on the dynamics staying below that.)
+  of the mass in Float64; SR.jl clamps nothing — it relies on the dynamics staying below that.)
+- **Clamp removed (2026-12-17, `docs/29` C2).** rsymbolic2 used to cap the exponent at 50,
+  which bound as soon as one size held > 50/1040 ≈ 4.8 % of the mass and tied every such
+  size in the tournament. The factor is now exactly `exp(scaling * frequency)` as above; the
+  only guard is against double overflow (exponent ≤ 700, a cap that cannot bind before
+  `exp` itself would overflow). `detail::adaptive_parsimony_factor`, pinned by the
+  island-model unit test.
 - **rsymbolic2 divergence to fix:** the histogram is currently sized `max_nodes+2` (=52),
   not `maxsize` (=30); with `max_nodes=30` and a `maxsize`-exact size (drop the `+2`,
   frequency 0 outside `[1,maxsize]`), the normalisation and the 1040 value transfer
@@ -219,6 +225,15 @@ migration mechanism (`docs/29` A#6, A#9, B#1, B#2, B#4).
 
 ## E. Status
 
+**Search-core parity fixes C1-C4 (2026-12-17).** Four further mechanism gaps found by
+re-reading SR.jl 1.11.0 line by line, all closed (see `docs/29` B#10-B#13 for the full
+write-up): migrants are re-stamped with a fresh birth from the destination island
+(`Migration.jl:34-35`, `PopMember.jl:159`); the adaptive-parsimony exponent is no longer
+clamped at 50 (`Population.jl:139`); `maxdepth` is enforced after every mutation and for both
+crossover children (`CheckConstraints.jl:90`, `Mutate.jl:229`, `:657-658`); and a mutation
+that violates the constraints is retried up to 10 times with the same sampled kind
+(`Mutate.jl:186-236`), crossover up to 11 breeds (`Mutate.jl:625-646`).
+
 CLAUDE.md policy recorded; defaults derived from installed PySR 1.5.10 / SR.jl 1.11.0.
 **Code alignment implemented** (C++ `SearchOptions` + `SearchSpace` + `mutation_weights.hpp`
 + `OptimizerConfig` member + maxsize-exact histogram + fraction-based ring migration; R
@@ -248,3 +263,13 @@ per-thread semantics are unreliable for libgomp worker threads inside a loaded D
 Windows/MinGW — two islands then shared one buffer and raced, corrupting the heap (R
 fast-fail 0xC0000409 under multi-island). The scratch is now owned by the `Island`
 (inherently per-worker, reused per call), removing the data race without per-call churn.
+
+## F. Deliberate, user-approved divergences from PySR defaults
+
+Each row is a default the project owner chose, with the trade-off stated, to keep on purpose
+instead of matching PySR. They are design decisions, not parity bugs; reviews should not
+re-raise them unless the stated reason no longer holds.
+
+| setting | PySR default | rsymbolic2 default | decided | reason |
+|---|---|---|---|---|
+| early stop (`target_loss`) | `early_stop_condition=None` (always runs the full budget) | `target_loss = 1e-10` (stop once the best loss falls below it) | 2026-12-19 (`docs/92` C5) | Matching PySR makes every exactly-solvable problem run all 2800 generations (minutes instead of seconds). The stop only fires at floating-point-noise loss, where further search cannot improve the fit; the search up to that point is unchanged. Set `target_loss = 0` to run the full PySR budget. |

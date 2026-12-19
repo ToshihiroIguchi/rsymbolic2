@@ -645,17 +645,22 @@ inline double base_cost(const PopMember& m, double parsimony, double y_norm) {
 // exactly base_cost (frequency penalty disabled — byte-identical to pre-adaptive
 // behaviour). Otherwise the base is taken in normalized-loss units
 // (loss/y_norm + parsimony*complexity) so the multiplicative factor is comparable
-// across problems, and multiplied by exp(scaling * normalized_frequency[complexity]).
-// The exponent is clamped to avoid overflow to +inf, which would tie every
-// candidate. See docs/24.
+// across problems, and multiplied by exp(scaling * normalized_frequency[complexity]),
+// exactly SR.jl Population.jl:139 (`member.cost * exp(scaling * frequency)`), which has NO
+// clamp: at the PySR default scaling of 1040 a size holding only ~5% of the mass already
+// carries a factor above exp(50), and the ranking among such sizes is what keeps one size
+// from dominating. The only guard is against double overflow: exp() overflows to +inf at
+// ~709.78, which would tie every candidate (and give 0*inf = NaN for a zero-cost base), so
+// the exponent is capped at 700 (factor ~1e304). That cap binds only when
+// scaling * frequency > 700 (frequency > 0.67 at scaling 1040), a regime where SR.jl's own
+// Float32 factor has long since overflowed to inf; it never alters a realistic ranking.
+// See docs/24, docs/28 B1.
 inline double adjusted_cost(const PopMember& m, double parsimony, double y_norm,
                             const RunningSearchStatistics& stats, double scaling) {
     if (scaling <= 0.0) return base_cost(m, parsimony, y_norm);
     const double base =
         m.loss / y_norm + parsimony * static_cast<double>(m.complexity);
-    double e = scaling * stats.freq_at(m.complexity);
-    if (e > 50.0) e = 50.0;
-    return base * std::exp(e);
+    return base * detail::adaptive_parsimony_factor(scaling, stats.freq_at(m.complexity));
 }
 
 double fit(Tree& tree, const std::shared_ptr<const Dataset>& data,
@@ -818,6 +823,45 @@ inline double elapsed_sec(const TimePoint& start) {
     return std::chrono::duration<double>(Clock::now() - start).count();
 }
 
+// Cooperative cancel polling (SearchOptions::cancel_hook, docs/92 U1). The hook may call
+// into a host runtime (R, Python) that must only be entered from the thread that entered the
+// core, so only that thread ever invokes it: OpenMP thread 0 of the island team is the
+// encountering (calling) thread, and outside a parallel region the caller itself. Other
+// workers merely read the atomic flag the poll thread sets. With no hook every method is a
+// single untaken branch.
+struct CancelPoll {
+    const std::function<bool()>* hook = nullptr;
+    std::atomic<bool>            flag{false};
+    TimePoint                    last_poll{};
+
+    explicit CancelPoll(const std::function<bool()>& h) : hook(h ? &h : nullptr) {}
+
+    // True once a cancel was requested. Throttled to one hook call per 50 ms.
+    bool requested() {
+        if (!hook) return false;
+        if (flag.load(std::memory_order_relaxed)) return true;
+#ifdef _OPENMP
+        if (omp_get_thread_num() != 0) return false;
+#endif
+        const TimePoint now = Clock::now();
+        if (std::chrono::duration<double>(now - last_poll).count() < 0.05) return false;
+        return poll_at(now);
+    }
+    // Unthrottled poll for the serial epoch point (called with no parallel region active).
+    bool poll_now() {
+        if (!hook) return false;
+        if (flag.load(std::memory_order_relaxed)) return true;
+        return poll_at(Clock::now());
+    }
+
+private:
+    bool poll_at(const TimePoint& now) {
+        last_poll = now;
+        if ((*hook)()) flag.store(true, std::memory_order_relaxed);
+        return flag.load(std::memory_order_relaxed);
+    }
+};
+
 // Evolve island for exactly n_gens generations (or until early stop / timeout).
 // Returns true if the early-stop threshold was reached.
 // `data` is the dataset children are scored on (the full dataset normally, or an epoch
@@ -835,6 +879,7 @@ bool evolve_island(Island& isl,
                    const TimePoint& t_start,
                    bool has_deadline,
                    double deadline_sec,
+                   CancelPoll& cancel,
                    double y_norm,
                    std::size_t island_eval_budget,
                    int cur_maxsize,
@@ -870,7 +915,7 @@ bool evolve_island(Island& isl,
     // Build the stop closure once. It reads t_start (immutable after search start)
     // and the wall clock — safe to call from any thread under the OpenMP parallel-for.
     const StopRequested stop = [&] {
-        return has_deadline && elapsed_sec(t_start) >= deadline_sec;
+        return (has_deadline && elapsed_sec(t_start) >= deadline_sec) || cancel.requested();
     };
 
     // Evaluate a freshly built child with its INHERITED constants (single forward pass, no
@@ -945,18 +990,22 @@ bool evolve_island(Island& isl,
                 pair = subtree_crossover_pair(
                     isl.population[parent].tree,
                     isl.population[parent2].tree,
-                    isl.rng, cur_space.max_nodes);
+                    isl.rng, cur_space.max_nodes, /*max_tries=*/11, cur_space.max_depth);
             } else {
-                child_tree = isl.population[parent].tree;
-                mutated = mutate(child_tree, cur_space, isl.rng, opts.const_perturb_scale,
-                                 opts.mutation_weights, opts.probability_negate_constant);
+                // SR.jl next_generation: one sampled kind, retried up to 10 times against
+                // check_constraints (size and maxdepth); false => step skipped.
+                mutated = mutate_checked(isl.population[parent].tree, child_tree, cur_space,
+                                         isl.rng, opts.const_perturb_scale,
+                                         opts.mutation_weights,
+                                         opts.probability_negate_constant);
             }
             RSYM_PROF_END(isl.prof.mutate_sec, isl.prof.mutate_n)
 
             // Crossover path: SR.jl crossover_generation produces TWO children from one breed
             // and reg_evol_cycle replaces the two oldest members with them. A breed that could
-            // not satisfy the constraints after 10 tries is skipped entirely
-            // (skip_mutation_failures) — no member is replaced.
+            // not satisfy the constraints (size, maxdepth) within SR.jl's 11 breeds
+            // (Mutate.jl:625-646) is skipped entirely (skip_mutation_failures) — no member is
+            // replaced.
             if (is_crossover) {
                 if (!pair.accepted)
                     continue;
@@ -1149,30 +1198,6 @@ void finalize_costs_and_merge(Island& isl,
     }
 }
 
-// PySR-parity migration primitive (SymbolicRegression.jl 1.11.0 Migration.jl::migrate!):
-// draw poisson(|dst| * frac) migrants, then for each one pick a uniformly random
-// destination slot and a uniformly random migrant from `pool` (both with replacement)
-// and overwrite UNCONDITIONALLY — migration is a stochastic mixing operator, not an
-// elitist one. The hall-of-fame archive preserves the global best independently, so an
-// unconditional overwrite never loses the incumbent solution (CLAUDE.md Correctness).
-void inject_migrants(std::vector<PopMember>& dst_pop,
-                     const std::vector<PopMember>& pool, double frac,
-                     std::mt19937_64& rng) {
-    if (pool.empty() || dst_pop.empty() || frac <= 0.0) return;
-    const double mean = static_cast<double>(dst_pop.size()) * frac;
-    std::poisson_distribution<long long> poisson(mean);
-    const long long draw = poisson(rng);
-    std::size_t num = draw > 0 ? static_cast<std::size_t>(draw) : 0;
-    num = std::min(num, dst_pop.size());
-    if (num == 0) return;
-
-    std::uniform_int_distribution<std::size_t> slot(0, dst_pop.size() - 1);
-    std::uniform_int_distribution<std::size_t> pick(0, pool.size() - 1);
-    for (std::size_t r = 0; r < num; ++r) {
-        dst_pop[slot(rng)] = pool[pick(rng)];  // unconditional overwrite
-    }
-}
-
 // Ring migration: snapshot the top-`topn` members of each island (the migrant pool,
 // bounded by PySR's topn), then stochastically inject island i's pool into island
 // (i+1)%n. Called serially after each epoch barrier — no concurrent access. Ranking uses
@@ -1204,7 +1229,8 @@ void migrate(std::vector<Island>& islands, double frac, std::size_t topn,
     }
 
     for (std::size_t i = 0; i < n; ++i)
-        inject_migrants(islands[(i + 1) % n].population, pool[i], frac, rng);
+        detail::inject_migrants(islands[(i + 1) % n].population, pool[i], frac, rng,
+                                islands[(i + 1) % n].next_birth);
 }
 
 // Hall-of-fame migration (PySR fraction_replaced_hof, hof_migration=True). Merge every
@@ -1223,14 +1249,82 @@ void migrate_hof(std::vector<Island>& islands, double frac, std::mt19937_64& rng
     if (elite.empty()) return;
 
     for (auto& isl : islands)
-        inject_migrants(isl.population, elite, frac, rng);
+        detail::inject_migrants(isl.population, elite, frac, rng, isl.next_birth);
 }
 
 }  // namespace
 
+// Defined outside the anonymous namespace (declared in evolutionary_search.hpp) for the tests.
+namespace detail {
+
+double adaptive_parsimony_factor(double scaling, double frequency) {
+    constexpr double kMaxExponent = 700.0;  // overflow guard only; exp(709.78) overflows
+    double e = scaling * frequency;
+    if (e > kMaxExponent) e = kMaxExponent;
+    return std::exp(e);
+}
+
+// PySR-parity migration primitive (SymbolicRegression.jl 1.11.0 Migration.jl::migrate!):
+// draw poisson(|dst| * frac) migrants, then for each one pick a uniformly random
+// destination slot and a uniformly random migrant from `pool` (both with replacement)
+// and overwrite UNCONDITIONALLY — migration is a stochastic mixing operator, not an
+// elitist one. The hall-of-fame archive preserves the global best independently, so an
+// unconditional overwrite never loses the incumbent solution (CLAUDE.md Correctness).
+void inject_migrants(std::vector<PopMember>& dst_pop,
+                     const std::vector<PopMember>& pool, double frac,
+                     std::mt19937_64& rng, std::uint64_t& next_birth) {
+    if (pool.empty() || dst_pop.empty() || frac <= 0.0) return;
+    const double mean = static_cast<double>(dst_pop.size()) * frac;
+    std::poisson_distribution<long long> poisson(mean);
+    const long long draw = poisson(rng);
+    std::size_t num = draw > 0 ? static_cast<std::size_t>(draw) : 0;
+    num = std::min(num, pool.size());      // Migration.jl:23, "replace=true is valid"
+    num = std::min(num, dst_pop.size());   // Migration.jl:24
+    if (num == 0) return;
+
+    std::uniform_int_distribution<std::size_t> slot(0, dst_pop.size() - 1);
+    std::uniform_int_distribution<std::size_t> pick(0, pool.size() - 1);
+    for (std::size_t r = 0; r < num; ++r) {
+        PopMember& dst = dst_pop[slot(rng)];
+        dst = pool[pick(rng)];       // unconditional overwrite
+        dst.birth = next_birth++;    // reset_birth!: the migrant is the youngest member here
+    }
+}
+
+}  // namespace detail
+
+namespace {
+// Draw the seed for a `seed = 0` (non-deterministic) run: nonzero and below 2^53 so the
+// value survives a round trip through an R/JavaScript double. std::random_device is mixed
+// with the high-resolution clock because it is deterministic on some MinGW builds. This is
+// the single place entropy enters the search (docs/92 D2).
+std::uint64_t draw_nondeterministic_seed() {
+    std::random_device rd;
+    std::uint64_t v = (static_cast<std::uint64_t>(rd()) << 32) ^ rd();
+    v ^= static_cast<std::uint64_t>(
+        std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    // splitmix64 finaliser so the clock's low-entropy bits spread across the word.
+    v += UINT64_C(0x9e3779b97f4a7c15);
+    v = (v ^ (v >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    v = (v ^ (v >> 27)) * UINT64_C(0x94d049bb133111eb);
+    v ^= v >> 31;
+    v &= (UINT64_C(1) << 53) - 1;
+    return v == 0 ? 1 : v;
+}
+}  // namespace
+
 SearchResult run_evolution(FeatureColumns X,
                            std::vector<double> y,
-                           const SearchOptions& options) {
+                           const SearchOptions& options_in) {
+    // seed = 0 means non-deterministic: swap in a copy carrying a drawn seed. A nonzero
+    // seed binds the caller's options directly (no copy, bit-identical to before).
+    SearchOptions options_drawn;
+    const bool draw_seed = options_in.seed == 0;
+    if (draw_seed) {
+        options_drawn = options_in;
+        options_drawn.seed = draw_nondeterministic_seed();
+    }
+    const SearchOptions& options = draw_seed ? options_drawn : options_in;
     // Entry guard, ahead of everything else and — critically — ahead of the OpenMP
     // parallel region below. `population_size` is a std::size_t, so a binding that passes
     // a negative count wraps it to an enormous value and `population.reserve()` throws
@@ -1258,8 +1352,10 @@ SearchResult run_evolution(FeatureColumns X,
     const bool        has_deadline = options.timeout_seconds > 0.0;
     const double      deadline_sec = options.timeout_seconds;
 
+    CancelPoll cancel(options.cancel_hook);
+
     const StopRequested init_stop = [&] {
-        return has_deadline && elapsed_sec(t_start) >= deadline_sec;
+        return (has_deadline && elapsed_sec(t_start) >= deadline_sec) || cancel.requested();
     };
 
     // Move the caller's data into shared, immutable storage — one copy for the whole run.
@@ -1431,7 +1527,8 @@ SearchResult run_evolution(FeatureColumns X,
             // is not observable (docs/65).
             isl.lm_scratch = worker_scratch();
             const StopRequested opt_stop = [&] {
-                return has_deadline && elapsed_sec(t_start) >= deadline_sec;
+                return (has_deadline && elapsed_sec(t_start) >= deadline_sec) ||
+                       cancel.requested();
             };
             // PySR optimize_and_simplify_population: once per iteration, simplify every
             // population member and (with probability optimize_probability, gated by
@@ -1444,7 +1541,7 @@ SearchResult run_evolution(FeatureColumns X,
                 // update the island's hall of fame directly — byte-for-byte the pre-batching
                 // behaviour.
                 evolve_island(isl, data, options, gens, t_start, has_deadline,
-                              deadline_sec, y_norm, island_budget, cur_maxsize, isl.hof,
+                              deadline_sec, cancel, y_norm, island_budget, cur_maxsize, isl.hof,
                               dim_analysis);
                 optimize_and_simplify_population(isl, data, options, opt_stop,
                                                  island_budget, &isl.hof, dim_analysis);
@@ -1459,7 +1556,7 @@ SearchResult run_evolution(FeatureColumns X,
                 const auto batch_reg = make_batch(*data, options.batch_size, isl.batch_rng);
                 HallOfFame best_seen;
                 evolve_island(isl, batch_reg, options, gens, t_start, has_deadline,
-                              deadline_sec, y_norm, island_budget, cur_maxsize, best_seen,
+                              deadline_sec, cancel, y_norm, island_budget, cur_maxsize, best_seen,
                               dim_analysis);
                 const auto batch_opt = make_batch(*data, options.batch_size, isl.batch_rng);
                 optimize_and_simplify_population(isl, batch_opt, options, opt_stop,
@@ -1521,6 +1618,11 @@ SearchResult run_evolution(FeatureColumns X,
         }
 
         if (has_deadline && elapsed_sec(t_start) >= deadline_sec)
+            timed_out = true;
+
+        // Cooperative cancel (docs/92 U1): serial point, all workers have joined, so the
+        // hook runs on the calling thread. Treated exactly like a timeout.
+        if (cancel.poll_now())
             timed_out = true;
 
         // max_evals budget (PySR): sum the per-island counters at the epoch boundary and
@@ -1724,6 +1826,7 @@ SearchResult run_evolution(FeatureColumns X,
 
     const PopMember best = global.best();
     SearchResult result;
+    result.seed_used  = options.seed;
     result.tree       = best.tree;
     result.loss       = best.loss;
     result.complexity = best.complexity;
