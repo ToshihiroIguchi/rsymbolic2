@@ -293,6 +293,58 @@ void test_batching_deterministic() {
     CHECK(r1.loss == r2.loss);
 }
 
+// Fixed-seed reproducibility must not depend on where the allocator places the search's
+// scratch buffers (docs/92 §5). The SSE loop in sse_current() once returned early from
+// inside its point loop; GCC 15 at -O3 vectorizes such an early-break loop behind a runtime
+// ALIGNMENT check, so whether a point ran through the vector body or the scalar peel was
+// decided by the heap address of the evaluator's pool. Under FP contraction (an FMA-capable
+// default -march, e.g. Ubuntu 26.04's x86-64-v3) the two paths round `sse += r * r`
+// differently, so the same tree's SSE could move by an ulp between two fits in ONE process
+// and fixed-seed results flipped between runs. This repeats one fit while shifting the
+// heap state (live padding blocks of varying size held across each run) and requires every
+// result to equal the first, member for member. On builds without contraction (or without
+// the vectorized loop) the check is trivially satisfied, so it only bites where the bug can
+// exist — which is exactly what a regression guard should do.
+void test_deterministic_across_heap_layouts() {
+    std::vector<std::vector<double>> X;
+    std::vector<double> y;
+    for (int i = 0; i < 30; ++i) {
+        const double x = -8.0 + 16.0 * static_cast<double>(i) / 29.0;  // linspace(-8, 8, 30)
+        X.push_back({x});
+        y.push_back(2.5 * x + 1.7);
+    }
+    SearchOptions o;
+    o.space.binary_ops = {BinaryOp::Add, BinaryOp::Sub, BinaryOp::Mul};
+    o.space.unary_ops = {};
+    o.space.num_features = 1;
+    o.population_size = 60;
+    o.n_populations = 1;
+    o.generations = 80;
+    o.seed = 9;
+    o.warmup_maxsize_by = 0.5;
+    o.target_loss = 1e-10;
+
+    const SearchResult ref = run_evolution(X, y, o);
+    int mismatches = 0;
+    for (int run = 1; run <= 24; ++run) {
+        std::vector<std::vector<char>> padding;
+        for (int j = 0; j < run; ++j)
+            padding.emplace_back(static_cast<std::size_t>(8 * (run + j) + 8), '\0');
+        const SearchResult r = run_evolution(X, y, o);
+        bool same = r.expression == ref.expression && r.loss == ref.loss &&
+                    r.pareto_front.size() == ref.pareto_front.size();
+        for (std::size_t k = 0; same && k < r.pareto_front.size(); ++k)
+            same = r.pareto_front[k].loss == ref.pareto_front[k].loss &&
+                   r.pareto_front[k].complexity == ref.pareto_front[k].complexity;
+        if (!same) {
+            ++mismatches;
+            std::printf("heap-layout run %d diverged: %s (loss %a) vs %s (loss %a)\n", run,
+                        r.expression.c_str(), r.loss, ref.expression.c_str(), ref.loss);
+        }
+    }
+    CHECK(mismatches == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -304,6 +356,7 @@ int main() {
     test_weighted_search_recovers_line();
     test_batching_recovers_line();
     test_batching_deterministic();
+    test_deterministic_across_heap_layouts();
 
     if (g_failures == 0) {
         std::printf("All %d checks passed\n", g_checks);

@@ -440,12 +440,25 @@ double sse_current(const Tree& tree, const Dataset& data,
         const std::size_t P = std::min(kStride, m - lo);
         const double* pred =
             evaluate_soa_residual(tree, data.Xcol, c.data(), lo, P, pool, stk);
+        // The non-finite test is per tile, not an early exit inside the point loop: a
+        // loop with a data-dependent `return` is an early-break loop, which GCC 15 at -O3
+        // vectorizes behind a RUNTIME ALIGNMENT CHECK on `pred`/`y`. Which points then go
+        // through the vector body and which through the scalar peel depends on where the
+        // heap happened to place `pool` — harmless only while both paths round
+        // identically. Under FP contraction (an FMA-capable default -march, e.g. Ubuntu
+        // 26.04's x86-64-v3) the scalar path fuses `sse += r * r` into one FMA while the
+        // vector path does not, so the same tree's SSE could differ by an ulp between two
+        // fits of one process and fixed-seed runs diverged (docs/92 §5). The result is
+        // unchanged: any non-finite residual still returns kInf (a non-finite r makes
+        // `sse` non-finite too, but kInf is returned explicitly, as before).
+        bool finite = true;
         for (std::size_t p = 0; p < P; ++p) {
             double r = pred[p] - data.y[lo + p];
             if (sw) r *= sw[lo + p];
-            if (!std::isfinite(r)) return kInf;
+            finite = finite && std::isfinite(r);
             sse += r * r;
         }
+        if (!finite) return kInf;
     }
     return sse;
 }
