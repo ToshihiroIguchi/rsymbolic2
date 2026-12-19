@@ -334,6 +334,10 @@ class SymbolicRegressionResult:
         ``max_evals`` units: forward-pass loss evaluations plus the residual
         evaluations consumed by constant-optimisation fits, summed across
         islands. Deterministic for a fixed seed.
+    seed_used : Optional[int]
+        The seed the search actually ran with: ``seed`` when it was nonzero, otherwise
+        the nonzero value drawn from OS entropy (``seed=0`` is non-deterministic, like
+        PySR's ``random_state=None``). Pass it back as ``seed`` to reproduce the run.
     eval_counts : Optional[dict]
         Breakdown of :attr:`n_evals` with keys ``forward`` (forward-pass loss
         evaluations), ``lm_resid`` (Levenberg-Marquardt residual evaluations;
@@ -377,6 +381,7 @@ class SymbolicRegressionResult:
         # Evaluation accounting (None when the raw dict predates these fields).
         self.n_evals: Optional[int] = raw.get("n_evals")
         self.eval_counts: Optional[dict] = raw.get("eval_counts")
+        self.seed_used: Optional[int] = raw.get("seed_used")
         # Training R^2 per member: 1 - loss/sst. None when the target was constant
         # (sst == 0) or the raw dict predates the sst field. Negative values are
         # valid (a fit worse than the mean).
@@ -1178,7 +1183,9 @@ def symbolic_regression(
         Probability of subtree crossover vs. mutation per step (PySR
         ``crossover_probability``).
     seed : int, default 0
-        Random seed; 0 uses a non-deterministic seed.
+        Random seed; 0 (the default) draws a fresh non-deterministic seed, like PySR's
+        ``random_state=None``. The seed actually used is reported as
+        ``result.seed_used`` and pass it back as ``seed`` to reproduce the run.
     parsimony : float, default 0.0
         Fixed linear complexity penalty (PySR ``parsimony``; off by default — the
         adaptive term below carries the size pressure).
@@ -1662,6 +1669,9 @@ class SymbolicRegressor:
         Number of features seen during :meth:`fit`.
     feature_names_in_ : Optional[list[str]]
         Feature names seen during :meth:`fit`, when ``X`` carried them.
+    seed_used_ : int
+        The seed the fit actually ran with; differs from ``seed`` only when ``seed=0``
+        (non-deterministic). Pass it as ``seed`` to reproduce the fit.
     """
 
     # The hyperparameters are exactly `symbolic_regression`'s keyword-only arguments,
@@ -1717,7 +1727,7 @@ class SymbolicRegressor:
         """
         # A failed fit must not leave the previous model answering predict()/score():
         # drop the fitted state first, and only set it once the search has succeeded.
-        for attr in ("result_", "n_features_in_", "feature_names_in_"):
+        for attr in ("result_", "n_features_in_", "feature_names_in_", "seed_used_"):
             self.__dict__.pop(attr, None)
         call = dict(self._params)
         if weights is not None:
@@ -1728,6 +1738,7 @@ class SymbolicRegressor:
         self.result_ = result
         self.n_features_in_ = result.n_features
         self.feature_names_in_ = result.feature_names
+        self.seed_used_ = result.seed_used
         return self
 
     def predict(self, X, *, expression: Optional[str] = None) -> np.ndarray:

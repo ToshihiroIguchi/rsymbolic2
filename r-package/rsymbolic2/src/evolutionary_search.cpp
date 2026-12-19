@@ -1253,9 +1253,38 @@ void inject_migrants(std::vector<PopMember>& dst_pop,
 
 }  // namespace detail
 
+namespace {
+// Draw the seed for a `seed = 0` (non-deterministic) run: nonzero and below 2^53 so the
+// value survives a round trip through an R/JavaScript double. std::random_device is mixed
+// with the high-resolution clock because it is deterministic on some MinGW builds. This is
+// the single place entropy enters the search (docs/92 D2).
+std::uint64_t draw_nondeterministic_seed() {
+    std::random_device rd;
+    std::uint64_t v = (static_cast<std::uint64_t>(rd()) << 32) ^ rd();
+    v ^= static_cast<std::uint64_t>(
+        std::chrono::high_resolution_clock::now().time_since_epoch().count());
+    // splitmix64 finaliser so the clock's low-entropy bits spread across the word.
+    v += UINT64_C(0x9e3779b97f4a7c15);
+    v = (v ^ (v >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    v = (v ^ (v >> 27)) * UINT64_C(0x94d049bb133111eb);
+    v ^= v >> 31;
+    v &= (UINT64_C(1) << 53) - 1;
+    return v == 0 ? 1 : v;
+}
+}  // namespace
+
 SearchResult run_evolution(FeatureColumns X,
                            std::vector<double> y,
-                           const SearchOptions& options) {
+                           const SearchOptions& options_in) {
+    // seed = 0 means non-deterministic: swap in a copy carrying a drawn seed. A nonzero
+    // seed binds the caller's options directly (no copy, bit-identical to before).
+    SearchOptions options_drawn;
+    const bool draw_seed = options_in.seed == 0;
+    if (draw_seed) {
+        options_drawn = options_in;
+        options_drawn.seed = draw_nondeterministic_seed();
+    }
+    const SearchOptions& options = draw_seed ? options_drawn : options_in;
     // Entry guard, ahead of everything else and — critically — ahead of the OpenMP
     // parallel region below. `population_size` is a std::size_t, so a binding that passes
     // a negative count wraps it to an enormous value and `population.reserve()` throws
@@ -1749,6 +1778,7 @@ SearchResult run_evolution(FeatureColumns X,
 
     const PopMember best = global.best();
     SearchResult result;
+    result.seed_used  = options.seed;
     result.tree       = best.tree;
     result.loss       = best.loss;
     result.complexity = best.complexity;

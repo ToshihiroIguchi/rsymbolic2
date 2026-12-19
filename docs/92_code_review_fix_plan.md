@@ -80,6 +80,13 @@ fixed-seed guard tests must keep passing unmodified.
 **Phase 3 — after Phases 1–2 are merged (touches core and every binding).**
 - D2: seed 0 draws entropy in one place in the core; the result reports the seed used so a
   run stays reproducible.
+  **Done.** `run_evolution` swaps in a copy of the options with a drawn seed when `seed == 0`
+  (`std::random_device` mixed with the high-resolution clock, splitmix64-finalised, nonzero, < 2^53);
+  nonzero seeds bind the caller's options unchanged (bit-identical). `SearchResult::seed_used` is
+  surfaced as R `seed_used`, Python `result.seed_used` / `SymbolicRegressor.seed_used_`, and the
+  WASM result's `seed_used`. Defaults: R and Python `seed = 0` (now genuinely non-deterministic,
+  as in PySR); the web GUI default stays 1. Tests: `test_seed_entropy` (core), `test-island.R`,
+  `test_rsymbolic2.py`.
 - U1: a cancel hook in the core polled at the per-epoch serial point and forwarded into the
   optimiser's existing stop path; wired to `R_CheckUserInterrupt` (via `R_ToplevelExec`) and
   `PyErr_CheckSignals` (reacquiring the GIL).
