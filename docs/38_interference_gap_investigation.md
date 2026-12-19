@@ -154,5 +154,6 @@ julia -t 4 benchmarks/05_feynman_pysr_comparison.jl seeds=15 only=interference
 Artefacts: `benchmarks/results/diag_interference_p1_2800_{runs,front}.csv`,
 `diag_interference_p2_8400_{runs,front}.csv`, `sr_comparison_feynman_20260627.csv`.
 
-See also: `docs/35` (superseded framing of this problem), `docs/36` (BFGS/Float32 measured),
+See also: `docs/91` (why the basin wins: the true structure is a needle in the loss landscape),
+`docs/35` (superseded framing of this problem), `docs/36` (BFGS/Float32 measured),
 `docs/29` §A/§E (category-A implementation differences).

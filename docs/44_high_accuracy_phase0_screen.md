@@ -147,6 +147,10 @@ parity config, gate training data:
 | planck        | 0/10 | expden 0/10; recip 0/10 | 10/10 @ ~1e-29 |
 | bose_einstein | 0/10 | expden 0/10 true; recip **1/10 true** | 10/10 @ ~1e-29 |
 
+(Reframed by docs/91: partial structures are 1–2 orders worse on loss than the basin at
+the same complexity, so their being dropped is correct selection; the landscape is a
+needle, not a retention fault.)
+
 The decisive observation: **the failure is retention-bound, not
 discovery-bound.** Full true expressions are held and polished perfectly
 (10/10), but injected *partial* true structure — including the exact
