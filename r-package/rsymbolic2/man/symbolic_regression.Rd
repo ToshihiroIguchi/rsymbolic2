@@ -162,7 +162,9 @@ training loss falls below this value (default \code{1e-10}).}
 per evolution step (default 0.0259, PySR \code{crossover_probability}).}
 
 \item{seed}{Whole-number random seed for reproducibility, in
-\eqn{[0, 2^{53}]}; 0 uses a non-deterministic seed (default 0). NA, negative,
+\eqn{[0, 2^{53}]}; 0 (the default) draws a fresh non-deterministic seed, like
+PySR's \code{random_state = None}; the seed actually used is returned as
+\code{seed_used}, and passing it back reproduces the run. NA, negative,
 fractional or larger values are rejected.}
 
 \item{parsimony}{Complexity penalty added to the selection cost.
@@ -424,6 +426,9 @@ A list of class \code{"rsymbolic2"} with elements:
       residual evaluations consumed by constant-optimisation fits, summed
       across islands. Deterministic for a fixed seed. Reported as a double
       (R has no native 64-bit integer).}
+    \item{seed_used}{The seed the search actually ran with: \code{seed} when
+      nonzero, otherwise the nonzero value drawn from OS entropy. Pass it as
+      \code{seed} to reproduce the run. A double (exact, below \eqn{2^{53}}).}
     \item{eval_counts}{Named numeric vector breaking \code{n_evals} down:
       \code{forward} (forward-pass loss evaluations), \code{lm_resid}
       (Levenberg-Marquardt residual evaluations; \code{forward + lm_resid ==

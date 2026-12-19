@@ -378,7 +378,9 @@ cpp11::writable::list symbolic_regression_cpp(
         "n_obs"_nm                 = static_cast<int>(y_cpp.size()),
         "sst"_nm                   = sst,
         "n_evals"_nm               = static_cast<double>(res.n_evals),
-        "eval_counts"_nm           = eval_counts
+        "eval_counts"_nm           = eval_counts,
+        // Below 2^53 by construction, so the double is exact.
+        "seed_used"_nm             = static_cast<double>(res.seed_used)
     });
     result.attr("class") = "rsymbolic2";
     return result;

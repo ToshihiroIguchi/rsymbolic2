@@ -998,3 +998,26 @@ def test_boolean_X_is_accepted():
     X = np.array([[True], [False]] * 5)
     res = symbolic_regression(X, np.array([2.0, 5.0] * 5), **_SMALL)
     assert res.n_features == 1
+
+
+def test_seed_zero_draws_and_reports_seed_used():
+    """seed=0 is non-deterministic; seed_used reports the drawn seed and reproduces the run."""
+    from rsymbolic2 import SymbolicRegressor
+
+    X = np.linspace(-5, 5, 20).reshape(-1, 1)
+    y = 2.5 * X[:, 0] + 1.7
+    common = dict(unary_ops=[], n_populations=3, population_size=30, generations=8,
+                  target_loss=0.0, n_threads=2, verbosity=0)
+    assert symbolic_regression(X, y, seed=42, **common).seed_used == 42
+    a = symbolic_regression(X, y, seed=0, **common)
+    b = symbolic_regression(X, y, seed=0, **common)
+    assert 1 <= a.seed_used < 2**53
+    assert a.seed_used != b.seed_used
+    again = symbolic_regression(X, y, seed=a.seed_used, **common)
+    assert again.seed_used == a.seed_used
+    assert again.expression == a.expression
+    assert again.loss == a.loss
+    assert again.n_evals == a.n_evals
+
+    est = SymbolicRegressor(**common).fit(X, y)  # default seed=0
+    assert 1 <= est.seed_used_ < 2**53

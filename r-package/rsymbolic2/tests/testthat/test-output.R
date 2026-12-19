@@ -13,7 +13,8 @@ test_that("result has the documented structure", {
   expect_named(res, c("expression", "loss", "complexity", "recommended",
                       "expression_simplified", "recommended_simplified",
                       "best_index", "pareto_front", "n_obs", "sst",
-                      "n_evals", "eval_counts", "X", "y", "n_features"))
+                      "n_evals", "eval_counts", "seed_used", "X", "y",
+                      "n_features"))
   expect_identical(res$n_obs, 12L)
   expect_true(is.finite(res$sst) && res$sst > 0)
   expect_type(res$expression, "character")

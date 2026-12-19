@@ -78,6 +78,9 @@ struct SearchOptions {
     // set per island in run_evolution so each island's restart stream is deterministic and
     // thread-count independent. Field order: {seed, n_restarts, max_iterations, perturbation_scale}.
     OptimizerConfig optimizer_config{0, 2, 8, 0.5};
+    // RNG seed. 0 means "non-deterministic" (PySR random_state=None): run_evolution draws a
+    // fresh nonzero seed from the OS entropy source and reports it as SearchResult::seed_used,
+    // so any run can be reproduced by passing that value back. A nonzero seed is used as is.
     std::uint64_t seed = 0;
     double target_loss = 1e-10;         // early stop once the best loss is below this
     // PySR `early_stop_condition` (float form): an additional early-stop loss threshold,
@@ -399,6 +402,10 @@ struct SearchResult {
     // fixed seed yields the same string on every run.
     std::string expression_simplified;
     std::vector<PopMember> pareto_front;
+    // The seed the search actually used: options.seed when it was nonzero, otherwise the
+    // nonzero value drawn from entropy (see SearchOptions::seed). Always nonzero and below
+    // 2^53, so it round-trips exactly through the R/JS double and the Python int.
+    std::uint64_t seed_used = 0;
     // Index into pareto_front of the recommended ("best") accuracy/complexity trade-off
     // (PySR model_selection="best"; see select_best). 0 when the front is empty.
     int best_index = 0;

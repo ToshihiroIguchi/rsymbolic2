@@ -87,6 +87,12 @@ if(RSYMBOLIC2_BUILD_TESTS)
     add_test(NAME island_model COMMAND test_island_model)
     set_tests_properties(island_model PROPERTIES TIMEOUT 120)
 
+    # seed = 0 draws a nonzero entropy seed, reported as seed_used; seed_used reproduces the run.
+    add_executable(test_seed_entropy tests/test_seed_entropy.cpp)
+    target_link_libraries(test_seed_entropy PRIVATE rsymbolic2_bench)
+    add_test(NAME seed_entropy COMMAND test_seed_entropy)
+    set_tests_properties(seed_entropy PROPERTIES TIMEOUT 120)
+
     # warmup_maxsize_by: get_cur_maxsize formula + off-path regression + warmup determinism.
     add_executable(test_warmup_maxsize tests/test_warmup_maxsize.cpp)
     target_link_libraries(test_warmup_maxsize PRIVATE rsymbolic2_bench)

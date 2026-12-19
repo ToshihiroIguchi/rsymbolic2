@@ -466,6 +466,7 @@ val run(val opts) {
         result.set("n_features",   static_cast<int>(p));
         result.set("sst",          sst);
         result.set("n_evals",      static_cast<double>(res.n_evals));
+        result.set("seed_used",    static_cast<double>(res.seed_used));  // < 2^53: exact
         result.set("eval_counts",  eval_counts);
         result.set("pareto_front", pareto);
         return result;

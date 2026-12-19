@@ -358,6 +358,7 @@ py::dict symbolic_regression_cpp(
     // units); Jacobian builds are reported but never charged to n_evals. Mirrors the R
     // bridge's n_evals / eval_counts fields (Python ints carry 64-bit counts exactly).
     result["n_evals"]      = py::int_(res.n_evals);
+    result["seed_used"]    = py::int_(res.seed_used);
     py::dict eval_counts;
     eval_counts["forward"]      = py::int_(res.n_forward_evals);
     eval_counts["lm_resid"]     = py::int_(res.n_lm_resid_evals);
