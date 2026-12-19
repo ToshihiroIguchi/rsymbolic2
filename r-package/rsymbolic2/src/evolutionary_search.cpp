@@ -823,6 +823,45 @@ inline double elapsed_sec(const TimePoint& start) {
     return std::chrono::duration<double>(Clock::now() - start).count();
 }
 
+// Cooperative cancel polling (SearchOptions::cancel_hook, docs/92 U1). The hook may call
+// into a host runtime (R, Python) that must only be entered from the thread that entered the
+// core, so only that thread ever invokes it: OpenMP thread 0 of the island team is the
+// encountering (calling) thread, and outside a parallel region the caller itself. Other
+// workers merely read the atomic flag the poll thread sets. With no hook every method is a
+// single untaken branch.
+struct CancelPoll {
+    const std::function<bool()>* hook = nullptr;
+    std::atomic<bool>            flag{false};
+    TimePoint                    last_poll{};
+
+    explicit CancelPoll(const std::function<bool()>& h) : hook(h ? &h : nullptr) {}
+
+    // True once a cancel was requested. Throttled to one hook call per 50 ms.
+    bool requested() {
+        if (!hook) return false;
+        if (flag.load(std::memory_order_relaxed)) return true;
+#ifdef _OPENMP
+        if (omp_get_thread_num() != 0) return false;
+#endif
+        const TimePoint now = Clock::now();
+        if (std::chrono::duration<double>(now - last_poll).count() < 0.05) return false;
+        return poll_at(now);
+    }
+    // Unthrottled poll for the serial epoch point (called with no parallel region active).
+    bool poll_now() {
+        if (!hook) return false;
+        if (flag.load(std::memory_order_relaxed)) return true;
+        return poll_at(Clock::now());
+    }
+
+private:
+    bool poll_at(const TimePoint& now) {
+        last_poll = now;
+        if ((*hook)()) flag.store(true, std::memory_order_relaxed);
+        return flag.load(std::memory_order_relaxed);
+    }
+};
+
 // Evolve island for exactly n_gens generations (or until early stop / timeout).
 // Returns true if the early-stop threshold was reached.
 // `data` is the dataset children are scored on (the full dataset normally, or an epoch
@@ -840,6 +879,7 @@ bool evolve_island(Island& isl,
                    const TimePoint& t_start,
                    bool has_deadline,
                    double deadline_sec,
+                   CancelPoll& cancel,
                    double y_norm,
                    std::size_t island_eval_budget,
                    int cur_maxsize,
@@ -875,7 +915,7 @@ bool evolve_island(Island& isl,
     // Build the stop closure once. It reads t_start (immutable after search start)
     // and the wall clock — safe to call from any thread under the OpenMP parallel-for.
     const StopRequested stop = [&] {
-        return has_deadline && elapsed_sec(t_start) >= deadline_sec;
+        return (has_deadline && elapsed_sec(t_start) >= deadline_sec) || cancel.requested();
     };
 
     // Evaluate a freshly built child with its INHERITED constants (single forward pass, no
@@ -1312,8 +1352,10 @@ SearchResult run_evolution(FeatureColumns X,
     const bool        has_deadline = options.timeout_seconds > 0.0;
     const double      deadline_sec = options.timeout_seconds;
 
+    CancelPoll cancel(options.cancel_hook);
+
     const StopRequested init_stop = [&] {
-        return has_deadline && elapsed_sec(t_start) >= deadline_sec;
+        return (has_deadline && elapsed_sec(t_start) >= deadline_sec) || cancel.requested();
     };
 
     // Move the caller's data into shared, immutable storage — one copy for the whole run.
@@ -1485,7 +1527,8 @@ SearchResult run_evolution(FeatureColumns X,
             // is not observable (docs/65).
             isl.lm_scratch = worker_scratch();
             const StopRequested opt_stop = [&] {
-                return has_deadline && elapsed_sec(t_start) >= deadline_sec;
+                return (has_deadline && elapsed_sec(t_start) >= deadline_sec) ||
+                       cancel.requested();
             };
             // PySR optimize_and_simplify_population: once per iteration, simplify every
             // population member and (with probability optimize_probability, gated by
@@ -1498,7 +1541,7 @@ SearchResult run_evolution(FeatureColumns X,
                 // update the island's hall of fame directly — byte-for-byte the pre-batching
                 // behaviour.
                 evolve_island(isl, data, options, gens, t_start, has_deadline,
-                              deadline_sec, y_norm, island_budget, cur_maxsize, isl.hof,
+                              deadline_sec, cancel, y_norm, island_budget, cur_maxsize, isl.hof,
                               dim_analysis);
                 optimize_and_simplify_population(isl, data, options, opt_stop,
                                                  island_budget, &isl.hof, dim_analysis);
@@ -1513,7 +1556,7 @@ SearchResult run_evolution(FeatureColumns X,
                 const auto batch_reg = make_batch(*data, options.batch_size, isl.batch_rng);
                 HallOfFame best_seen;
                 evolve_island(isl, batch_reg, options, gens, t_start, has_deadline,
-                              deadline_sec, y_norm, island_budget, cur_maxsize, best_seen,
+                              deadline_sec, cancel, y_norm, island_budget, cur_maxsize, best_seen,
                               dim_analysis);
                 const auto batch_opt = make_batch(*data, options.batch_size, isl.batch_rng);
                 optimize_and_simplify_population(isl, batch_opt, options, opt_stop,
@@ -1575,6 +1618,11 @@ SearchResult run_evolution(FeatureColumns X,
         }
 
         if (has_deadline && elapsed_sec(t_start) >= deadline_sec)
+            timed_out = true;
+
+        // Cooperative cancel (docs/92 U1): serial point, all workers have joined, so the
+        // hook runs on the calling thread. Treated exactly like a timeout.
+        if (cancel.poll_now())
             timed_out = true;
 
         // max_evals budget (PySR): sum the per-island counters at the epoch boundary and

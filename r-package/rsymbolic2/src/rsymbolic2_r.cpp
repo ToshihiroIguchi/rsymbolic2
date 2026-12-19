@@ -13,6 +13,8 @@
 
 #include <cmath>
 
+#include <R_ext/Utils.h>  // R_CheckUserInterrupt
+
 #include "rsymbolic/evolution/macro_op.hpp"
 #include "rsymbolic/evolution/mutation_weights.hpp"
 #include "rsymbolic/evolution/search_space.hpp"
@@ -28,7 +30,21 @@ using namespace cpp11;
 using namespace cpp11::literals;
 using namespace rsymbolic;
 
+// Signals an R interrupt condition exactly as a console Ctrl-C does (declared in
+// R_ext/GraphicsDevice.h; the graphics devices use it for the same purpose).
+extern "C" void Rf_onintr(void);
+
 namespace {
+
+// Cooperative interrupt (docs/92 U1). R_CheckUserInterrupt() longjmps out when an
+// interrupt is pending, which must never cross C++ frames (and here would also cross an
+// OpenMP region). R_ToplevelExec runs it behind its own top-level context: on an interrupt
+// the longjmp lands inside R_ToplevelExec, which returns FALSE; only this plain C function
+// (no destructors) is skipped. The core calls the hook from the calling (main) thread
+// only, so touching R here is legitimate.
+void check_interrupt_c(void*) { R_CheckUserInterrupt(); }
+
+bool r_interrupt_pending() { return R_ToplevelExec(check_interrupt_c, nullptr) == FALSE; }
 
 // Overlay a named numeric vector (e.g. c(insert_node = 6, rotate_tree = 5)) onto a
 // MutationWeights, leaving unnamed/absent fields at their PySR defaults. Unknown names
@@ -275,7 +291,17 @@ cpp11::writable::list symbolic_regression_cpp(
 
     // Hand the columns over rather than copying them; y is copied because the weighted
     // SST for R^2 is computed from it below.
+    // An interrupted fit is a standard R interrupt: no result is returned. The flag is
+    // consumed by R_ToplevelExec, so it is re-raised below once the core has returned.
+    bool interrupted = false;
+    opts.cancel_hook = [&interrupted] {
+        if (r_interrupt_pending()) interrupted = true;
+        return interrupted;
+    };
     const SearchResult res = run_evolution(std::move(X_cpp), y_cpp, opts);
+    // Re-raise via cpp11::safe so the unwind runs C++ destructors (no longjmp across our
+    // frames); the partial result `res` is discarded.
+    if (interrupted) cpp11::safe[Rf_onintr]();
 
     // Weighted total sum of squares about the weighted mean (unit weights when
     // unweighted), for downstream fit statistics: R^2 = 1 - loss / sst is consistent

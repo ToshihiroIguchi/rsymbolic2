@@ -289,13 +289,32 @@ py::dict symbolic_regression_cpp(
 
     // --- Run the search (release the GIL: this is a long pure-C++ computation that
     //     touches no Python objects). ------------------------------------------------
+    //
+    // Cooperative interrupt (docs/92 U1). The core calls cancel_hook only from the thread
+    // that entered run_evolution (this one), outside any worker, so it may re-take the GIL
+    // and ask CPython whether a signal (Ctrl-C, Jupyter interrupt) is pending.
+    // PyErr_CheckSignals runs the Python-level handler, which raises KeyboardInterrupt and
+    // returns -1; the exception stays set on the thread state. The hook must not throw
+    // (an exception escaping would reach an OpenMP region -> std::terminate), so it only
+    // records the request; the pending exception is re-raised below once the core has
+    // returned and the GIL is held again.
     SearchResult res;
+    bool interrupted = false;
+    opts.cancel_hook = [&interrupted] {
+        if (interrupted) return true;
+        py::gil_scoped_acquire acquire;
+        if (PyErr_CheckSignals() != 0) interrupted = true;
+        return interrupted;
+    };
     {
         py::gil_scoped_release release;
         // Hand the columns over rather than copying them; y is copied because the
         // weighted SST for R^2 is computed from it below.
         res = run_evolution(std::move(X_cpp), y_cpp, opts);
     }
+    // The GIL is held again and the KeyboardInterrupt set by PyErr_CheckSignals is still
+    // pending: raise it so the caller sees it. The partial result is discarded.
+    if (interrupted) throw py::error_already_set();
 
     // Weighted total sum of squares about the weighted mean (unit weights when
     // unweighted), for downstream fit statistics: R^2 = 1 - loss / sst is consistent
