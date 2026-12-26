@@ -1,7 +1,8 @@
 # rsymbolic2
 
-A native symbolic regression library with a C++ core, an R interface, and a
-planned Python interface. The **shipped library and its runtime must not depend on
+A native symbolic regression library with a C++ core, an R interface (cpp11), and a
+Python interface (pybind11), both thin bindings over the one shared core; a browser
+demo (`web/`, a WebAssembly build of the same core) sits alongside them. The **shipped library and its runtime must not depend on
 Julia.** Benchmarking is exempt: comparison against reference tools (e.g. PySR, whose
 engine is SymbolicRegression.jl) may use Julia in the development/benchmark environment
 only — never in anything the library ships or requires at runtime.
@@ -28,7 +29,8 @@ trade-off to weigh — do **not** substitute a value chosen by our own benchmark
   `adaptive_parsimony_scaling` is **1040.0**, not 20.
 - **What "implementation method may differ" covers (allowed divergences):** the C++
   core with no Julia runtime; the constant optimiser algorithm (rsymbolic2 uses
-  self-LM where PySR uses BFGS — `docs/06`); numeric precision (Float64 core vs PySR
+  self-LM where PySR uses BFGS — `docs/25`; BFGS was measured and not adopted,
+  `docs/36`); numeric precision (Float64 core vs PySR
   `precision=32`); the parallelism mechanism and RNG stream; behaviour-neutral
   evaluation accounting and caching (counting evaluations, and memoising
   deterministic full-data loss evaluations behind a strict structural-equality
@@ -118,6 +120,12 @@ portability for speed unless a benchmark shows the speed matters and the user ag
   changes that plausibly affect portability (toolchain, build files, platform-specific code,
   threading/OpenMP, new dependencies). The "passes on both platforms" bar for *done* is
   unchanged; only the per-change frequency of the Ubuntu run is reduced.
+- **CI is the record that the bar was met.** `.github/workflows/ci.yml` builds and tests
+  the core (with and without OpenMP), the Python package, the sdist and
+  `R CMD check --as-cran` on both platforms on every push (`docs/89`). A unit of work is
+  not "done" until that run is green on both. CI runs after a push, so the local
+  milestone checks above still come first; CI does not replace them. It does not cover
+  the WebAssembly build (`deploy-pages.yml`) or benchmarks, which stay manual.
 - **R on Windows is built with Rtools (MinGW/GCC + UCRT), not MSVC.** A library being
   "fine on Windows via MSVC/vcpkg" does NOT mean it is usable from an R package; judge
   dependencies against the Rtools/MinGW/UCRT toolchain the R package actually uses.
@@ -126,8 +134,9 @@ portability for speed unless a benchmark shows the speed matters and the user ag
 - Prefer dependencies that are header-only, widely packaged, or easily bundled
   over those requiring per-platform toolchain work. Prefer the R-official mechanism
   (e.g. `SHLIB_OPENMP_CXXFLAGS`, `LinkingTo:` header packages) over hand-rolled
-  linking. See `docs/06_windows_dependency_risk.md` for the evidence behind the
-  current optimizer/parallelism choices.
+  linking. See `docs/06_windows_dependency_risk.md` (Ceres/TBB/OpenMP risk),
+  `docs/25` (self-LM) and `docs/40` (Eigen removed; the core has no third-party C++
+  dependency) for the evidence behind the current optimizer/parallelism choices.
 - Parallel code must remain correct and complete when OpenMP is absent (CRAN
   binaries, notably macOS, may have it disabled): always provide a serial fallback.
 
@@ -145,18 +154,16 @@ portability for speed unless a benchmark shows the speed matters and the user ag
 - For **architecture and implementation** (how the engine is built — data
   structures, optimiser internals, parallelism, memory layout), PySR /
   SymbolicRegression.jl is a reference, not a specification: borrow what is justified,
-  redesign what is not. For **default settings and search behaviour**, the opposite
-  holds — PySR *is* the specification (see "PySR Default Parity" above): match it
-  exactly. The split is deliberate: same behaviour, our own implementation.
+  redesign what is not. (Defaults and search behaviour are the opposite case; see
+  "PySR Default Parity".)
 - Do not assume newer technology is better. Prefer approaches with evidence.
 - Write code that reads like the surrounding code. Match existing idioms.
 - Prefer a simple correct design over a clever fast one until measurements
   demand otherwise.
 - Do not expand scope speculatively. Build what the current phase needs, not what
-  a future phase might. Confirm with the user before widening scope. Note: adding an
-  **opt-in high-accuracy option** (per "Opt-in high-accuracy options" above) is a
-  sanctioned direction, not speculative scope — provided it stays off by default and
-  is backed by measured evidence.
+  a future phase might. Confirm with the user before widening scope. (Exception: an
+  opt-in high-accuracy option that meets the conditions in "Opt-in high-accuracy
+  options".)
 - Correctness is verified, not assumed: unit tests for every component, numerical
   checks for automatic differentiation (compare against finite differences), and
   comparison against known-answer problems before trusting the search.
@@ -189,6 +196,14 @@ portability for speed unless a benchmark shows the speed matters and the user ag
 - Report medians over multiple runs with spread, never a single best run.
 - Recovery thresholds and protocol follow `docs/` (benchmark strategy); do not
   weaken thresholds to make results look better.
+- **Bound every run.** Benchmark and diagnostic runs always carry a positive wall-clock
+  limit (`timeout_seconds`, and a process-level timeout); never launch an unbounded run
+  and wait on it. Long jobs write their output straight to a file so progress can be
+  read mid-run.
+- **Check CPU health before trusting wall-clock numbers.** Record cpu time / wall time
+  for each run. A ratio far below the number of working threads means the machine is
+  starving the process (power plan, antivirus scanning, oversubscribed OpenMP): fix the
+  environment first. Such runs are contaminated in both time and recovery counts.
 
 ## Decision-Making Principles
 
@@ -199,6 +214,11 @@ portability for speed unless a benchmark shows the speed matters and the user ag
   shape, a platform compromise), ask in Japanese before committing.
 - Confirm before hard-to-reverse or outward-facing actions (adding dependencies,
   pushing to the remote, changing the public API).
+- **Release is gated, and publishing needs the user's explicit instruction.** Publishing
+  requires zero open concerns, as defined in `docs/90_release_gate.md`. Never submit to
+  CRAN (including uploads to win-builder) or publish to PyPI unless the user explicitly
+  instructs it for that release. Passing every gate item does not count as that
+  instruction.
 
 ## Status and Uncertainty
 
