@@ -95,9 +95,9 @@ def test_erf_recovery_and_predict_round_trip():
     assert res.loss < 1e-4
     assert "erf" in res.expression
     pred = res.predict(X, expression=res.expression)
-    # Loose on purpose: the expression string prints constants with "%.6g" (docs/48 D2),
-    # so re-evaluating it fits slightly rounded constants. A wrong erf misses by far more.
-    np.testing.assert_allclose(np.sum((y - pred) ** 2), res.loss, rtol=1e-3, atol=1e-10)
+    # Full-precision constants (docs/94); the floor covers a near-exact fit.
+    atol = 1e-20 * np.sum((y - y.mean()) ** 2)
+    np.testing.assert_allclose(np.sum((y - pred) ** 2), res.loss, rtol=1e-9, atol=atol)
 
 
 def test_sinh_cosh_recovery_and_predict_round_trip():
@@ -108,9 +108,9 @@ def test_sinh_cosh_recovery_and_predict_round_trip():
     )
     assert res.loss < 1e-4
     pred = res.predict(X, expression=res.expression)
-    # Loose on purpose: the expression string prints constants with "%.6g" (docs/48 D2),
-    # so re-evaluating it fits slightly rounded constants. A wrong erf misses by far more.
-    np.testing.assert_allclose(np.sum((y - pred) ** 2), res.loss, rtol=1e-3, atol=1e-10)
+    # Full-precision constants (docs/94); the floor covers a near-exact fit.
+    atol = 1e-20 * np.sum((y - y.mean()) ** 2)
+    np.testing.assert_allclose(np.sum((y - pred) ** 2), res.loss, rtol=1e-9, atol=atol)
 
 
 def test_macro_ops_default_none_is_inert():
@@ -708,7 +708,7 @@ def test_linear_scaling_defaults_off_and_off_run_unchanged():
 def test_linear_scaling_self_consistent_fit():
     """With linear scaling on, the run returns a finite loss and the reported loss is
     reproducible from the returned (materialised a*f+b) expression string via
-    predict(), up to the %.6g string round-trip of the constants."""
+    predict(), which evaluates the constants at full precision (docs/94)."""
     X = np.linspace(-5, 5, 30).reshape(-1, 1)
     y = 2.5 * X[:, 0] + 1.7
     res = symbolic_regression(
@@ -718,7 +718,7 @@ def test_linear_scaling_self_consistent_fit():
     assert np.isfinite(res.loss)
     pred = res.predict(X, expression=res.expression)
     sse = float(np.sum((pred - y) ** 2))
-    assert abs(sse - res.loss) < 1e-4 * (1 + abs(res.loss))
+    assert abs(sse - res.loss) <= 1e-9 * res.loss + 1e-20 * np.sum((y - y.mean()) ** 2)
 
 
 def test_linear_scaling_rejects_units():

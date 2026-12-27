@@ -13,7 +13,8 @@ test_that("result has the documented structure", {
   expect_named(res, c("expression", "loss", "complexity", "recommended",
                       "expression_simplified", "recommended_simplified",
                       "best_index", "pareto_front", "n_obs", "sst",
-                      "n_evals", "eval_counts", "seed_used", "X", "y",
+                      "n_evals", "eval_counts", "seed_used",
+                      "expression_exact", "recommended_exact", "X", "y",
                       "n_features"))
   expect_identical(res$n_obs, 12L)
   expect_true(is.finite(res$sst) && res$sst > 0)
@@ -27,7 +28,8 @@ test_that("result has the documented structure", {
   expect_s3_class(res$pareto_front, "data.frame")
   expect_named(res$pareto_front,
                c("complexity", "loss", "score", "expression", "latex", "sympy",
-                 "expression_simplified", "latex_simplified", "sympy_simplified"))
+                 "expression_simplified", "latex_simplified", "sympy_simplified",
+                 "expression_exact"))
   expect_type(res$pareto_front$score, "double")
   expect_identical(res$pareto_front$score[1L], 0)
   expect_true(nrow(res$pareto_front) >= 1L)

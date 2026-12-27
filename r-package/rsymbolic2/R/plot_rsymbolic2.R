@@ -189,7 +189,7 @@ fit_plot <- function(object, newdata, y, expression) {
 
 # Which expression the tree draws. Display surfaces prefer the display-simplified
 # companion (docs/52) -- it is what print() and the LaTeX rendering already show -- while
-# `recommended` stays the frozen evaluatable string and the fallback for fits made before
+# `recommended` stays the frozen displayed string and the fallback for fits made before
 # the simplified field existed. An explicit `expression` always wins, so any Pareto member
 # (or the raw searched form, x$expression) can be drawn.
 tree_expression <- function(object, expression) {

@@ -131,6 +131,6 @@ def test_backward_compatible_when_raw_dict_predates_simplified_fields():
     assert res.expression_simplified is None
     assert res.pareto_front[0]["expression_simplified"] is None
     assert res.pareto_front[0]["latex_simplified"] is None
-    # predict() still works off the frozen expression.
+    # predict() falls back to the displayed expression.
     pred = res.predict(np.array([[1.0], [2.0]]))
     np.testing.assert_allclose(pred, [1.0, 2.0])

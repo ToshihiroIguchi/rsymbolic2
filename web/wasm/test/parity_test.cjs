@@ -350,7 +350,7 @@ function assert(cond, msg) {
   // prediction could silently disagree with the search that produced the expression.
   // The check is end-to-end: fit data generated FROM erf/sinh/cosh, then recompute the
   // engine's reported loss from the returned expression using predict.js alone.
-  const { predict, parseExpression } = await import(
+  const { predict, parseExpression, evaluationExpression } = await import(
     require("url").pathToFileURL(path.join(__dirname, "..", "..", "app", "js", "predict.js")).href);
 
   // First, directly: erf at points spanning both branches of the implementation (the series
@@ -399,17 +399,52 @@ function assert(cond, msg) {
   if (rSpecial && rSpecial.error) throw new Error("WASM run error (erf/sinh/cosh): " + rSpecial.error);
   assert(Number.isFinite(rSpecial.loss), "a run over erf/sinh/cosh completes with a finite loss");
 
-  const yhat = predict(rSpecial.expression, Xs);
-  let sse = 0;
-  for (let i = 0; i < ys.length; i++) sse += (ys[i] - yhat[i]) * (ys[i] - yhat[i]);
-  // The engine's loss is the same SSE over the same rows. Exact equality is NOT available:
-  // to_string prints constants with "%.6g", so re-evaluating the printed expression fits
-  // slightly rounded constants (docs/48 D2) — worth ~1e-5 relative on this loss. A relative
-  // 1e-3 is therefore the honest bar, and it is still orders of magnitude tighter than any
-  // wrong erf would survive; the exactness of erf itself is the reference check above.
-  assert(Math.abs(sse - rSpecial.loss) <= 1e-3 * Math.max(1e-12, Math.abs(rSpecial.loss)),
+  // The engine's loss is the same SSE over the same rows, and expression_exact carries the
+  // constants at full precision (docs/94). The absolute floor, scaled to the total sum of
+  // squares, covers near-exact fits, where the residuals are rounding noise.
+  const sseOf = (expr, rows, target) => {
+    const pred = predict(expr, rows);
+    return target.reduce((acc, v, i) => acc + (v - pred[i]) * (v - pred[i]), 0);
+  };
+  const boundOf = (loss, target) => {
+    const mean = target.reduce((a, v) => a + v, 0) / target.length;
+    return 1e-9 * loss + 1e-20 * target.reduce((a, v) => a + (v - mean) * (v - mean), 0);
+  };
+  const sse = sseOf(rSpecial.expression_exact, Xs, ys);
+  assert(Math.abs(sse - rSpecial.loss) <= boundOf(rSpecial.loss, ys),
     `predict.js reproduces the engine loss for an erf/sinh/cosh expression ` +
-    `(js ${sse}, engine ${rSpecial.loss}): ${rSpecial.expression}`);
+    `(js ${sse}, engine ${rSpecial.loss}): ${rSpecial.expression_exact}`);
+
+  // 2h. Full-precision evaluation (docs/94). The offset (x near 2000) makes six-digit
+  // constants visible, so the displayed string alone misses the reported loss.
+  for (const noise of [0, 0.01]) {
+    const Xo = [];
+    const yo = [];
+    for (let k = 0; k < 40; k++) {
+      const x = 2000 - 3 + (6 * k) / 39;
+      Xo.push([x]);
+      yo.push(1.2345678901 * (x - 1999.87654321) + noise * Math.sin(7 * (k + 1)));
+    }
+    const fo = flatten(Xo);
+    const ro = Module.run(Object.assign({}, OPTIONS, {
+      X: fo.flat, y: Float64Array.from(yo), nrow: fo.nrow, ncol: fo.ncol, generations: 100,
+    }));
+    if (ro && ro.error) throw new Error("WASM run error (offset): " + ro.error);
+    const front = ro.pareto_front;
+    assert(front.expression_exact.length === front.complexity.length,
+      "pareto_front.expression_exact has one entry per front member");
+    const misses = (expr, loss) => Math.abs(sseOf(expr, Xo, yo) - loss) > boundOf(loss, yo);
+    assert(front.loss.every((loss, i) => !misses(evaluationExpression(front, i), loss)),
+      `every front member reproduces its loss from its exact form (noise ${noise})`);
+    const best = front.loss[ro.best_index];
+    assert(!misses(ro.recommended_exact, best) && !misses(ro.expression_exact, ro.loss),
+      `recommended_exact and expression_exact reproduce their losses (noise ${noise})`);
+    assert(misses(front.expression[ro.best_index], best),
+      "the six-digit string alone does not (so the checks above discriminate)");
+    const older = { expression: front.expression };
+    assert(evaluationExpression(older, ro.best_index) === front.expression[ro.best_index],
+      "a front without expression_exact falls back to the displayed string");
+  }
 
   // 3. Cross-build equivalence vs Python (best-effort; outcome, not string equality).
   let py = null;

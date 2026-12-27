@@ -38,12 +38,12 @@ test_that("linear_scaling returns a finite, self-consistent materialised fit", {
   expect_s3_class(res, "rsymbolic2")
   expect_true(is.finite(res$loss))
   # The reported loss must be reproducible from the returned expression string:
-  # predict() on the training data gives the same SSE up to the %.6g string
-  # round-trip of the materialised constants (which bounds accuracy to ~1e-4
-  # relative here).
+  # predict() on the training data gives the same SSE: it evaluates the materialised
+  # constants at full precision (docs/94).
   pred <- predict(res, d$X, expression = res$expression)
   sse <- sum((pred - d$y)^2)
-  expect_lt(abs(sse - res$loss), 1e-4 * (1 + abs(res$loss)))
+  sst <- sum((d$y - mean(d$y))^2)
+  expect_lte(abs(sse - res$loss), 1e-9 * res$loss + 1e-20 * sst)
 })
 
 test_that("linear_scaling is rejected in combination with units", {

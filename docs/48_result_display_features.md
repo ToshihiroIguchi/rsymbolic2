@@ -48,6 +48,11 @@ precedence-aware minimal-parenthesis *infix* renderer was considered and rejecte
 any precedence bug would become a silent wrong prediction (correctness outranks
 readability), and LaTeX covers the readability need.
 
+**Update (docs/94):** the displayed strings are still byte-for-byte frozen, but
+`predict()` no longer evaluates their six-digit constants for a fit's own models. It
+evaluates the parallel `expression_exact` / `recommended_exact` strings, the same
+renderer with `%.17g` constants.
+
 ## D3. LaTeX serializer (no sympy)
 
 `rsymbolic/expression/latex.hpp` — header-only, ~150 lines, C++/STL only (the

@@ -508,11 +508,11 @@ semantics: outside its domain each returns **`NaN`**, never a substituted finite
 
 The rest are unguarded, as in SymbolicRegression.jl: `div` and `inv` on a zero
 denominator, and `exp`/`sinh`/`cosh` on a large argument, produce an infinity instead —
-which the loss guard rejects the same way.
+which has the same effect.
 
 The `NaN` is the mechanism, not a hazard to be defended against: it makes the candidate's
-loss non-finite, which is precisely how the search **rejects** that candidate. Returning a
-substituted `0` instead — which this project did before [`docs/69`](docs/69_safe_operator_semantics.md)
+loss infinite, so the candidate loses every comparison against a valid one and is **never
+reported**. Returning a substituted `0` instead — which this project did before [`docs/69`](docs/69_safe_operator_semantics.md)
 and [`docs/77`](docs/77_safe_log_parity.md) — let expressions survive that PySR discards, and
 made `predict()` answer a plausible finite number outside the model's domain.
 
@@ -782,12 +782,15 @@ The full front is always returned so you can apply your own judgement.
 
 ### 6. Getting the formula out
 
-Three renderings of every member, all display-only — `predict()` always evaluates the
-frozen `expression` string:
+Three renderings of every member, all with constants rounded to six significant digits.
+`predict()` does not predict from those rounded numbers: the default, and any reported
+`expression` string passed back to it, are evaluated from the same model at full
+precision (the `expression_exact` field), so predictions reproduce the reported loss. A
+string you edit yourself is evaluated as written.
 
 | field / call | form | for |
 |---|---|---|
-| `expression` | `(((x0 ^ 2) * 2.5) - 1.3)` | the engine; round-trips through `predict()` |
+| `expression` | `(((x0 ^ 2) * 2.5) - 1.3)` | reading; accepted by `predict()` |
 | `latex` / `to_latex()` / `.latex()` | `x_{0}^{2} \cdot 2.5 - 1.3` | papers, slides |
 | `sympy` / `to_sympy()` / `.sympy()` | `x0**2*2.5 - 1.3` | SymPy, NumPy, plain `eval()` |
 

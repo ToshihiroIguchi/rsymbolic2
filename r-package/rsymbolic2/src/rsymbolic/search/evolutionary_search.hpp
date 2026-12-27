@@ -18,9 +18,11 @@
 #include "rsymbolic/evolution/hall_of_fame.hpp"
 #include "rsymbolic/evolution/mutation_weights.hpp"
 #include "rsymbolic/evolution/search_space.hpp"
+#include "rsymbolic/expression/least_squares_problem.hpp"
 #include "rsymbolic/expression/tree.hpp"
 #include "rsymbolic/optimization/constant_optimizer.hpp"
 #include "rsymbolic/optimization/optimizer_factory.hpp"
+#include "rsymbolic/search/running_search_statistics.hpp"
 
 namespace rsymbolic {
 
@@ -187,8 +189,8 @@ struct SearchOptions {
     // Frequency-based adaptive parsimony (borrowed from PySR / SymbolicRegression.jl).
     // In tournament selection the base cost is multiplied by
     //   exp(adaptive_parsimony_scaling * normalized_frequency[complexity]),
-    // where normalized_frequency is a per-island running histogram over complexity
-    // (see RunningSearchStatistics in evolutionary_search.cpp). This penalises
+    // where normalized_frequency is a running histogram over complexity, shared by all
+    // populations and updated once per epoch (running_search_statistics.hpp). This penalises
     // *over-represented* complexities rather than *large* ones, so when the
     // population piles up at one size that size is pushed back — a self-balancing
     // diversity pressure that counters the premature-collapse trap the fixed-scalar
@@ -200,13 +202,13 @@ struct SearchOptions {
     // installed default is 1040.0 (pysr/sr.py), well-behaved because a uniform histogram
     // cancels in the ranking and the penalty acts on relative frequency differences. The
     // histogram is now sized exactly by maxsize (= max_nodes) with frequency 0 outside
-    // [1, maxsize] (RunningSearchStatistics in evolutionary_search.cpp), so 1040 transfers
+    // [1, maxsize] (running_search_statistics.hpp), so 1040 transfers
     // exactly from PySR (docs/28 §B1). ON at the PySR default per CLAUDE.md parity.
     double adaptive_parsimony_scaling = 1040.0;
 
     // Sliding-window size for the frequency histogram: once the summed counts
-    // exceed this, all bins are scaled down proportionally so the statistics track
-    // recent search behaviour rather than the whole run. Matches SR.jl's default;
+    // exceed this, the excess is subtracted evenly from the bins above 1 (SR.jl
+    // move_window!) so the statistics track recent search behaviour. Matches SR.jl's default;
     // kept internal (not an R argument) — it only matters over very long runs.
     int parsimony_window = 100000;
 
@@ -410,8 +412,8 @@ struct SearchResult {
     std::string expression;
     // Display-only companion to `expression`, produced by display_simplify() (docs/52)
     // on a COPY of `tree` at finalization time. Never fed back into the search, never
-    // used by predict() (docs/48 D2 "frozen-expression rule": `expression` alone is the
-    // evaluatable round-trip source) — purely a shorter/more-readable rendering.
+    // used by predict(), which evaluates the searched tree at full precision (docs/94) —
+    // purely a shorter/more-readable rendering.
     // Reproducible: display_simplify() is a pure function of the tree (docs/66), so a
     // fixed seed yields the same string on every run.
     std::string expression_simplified;
@@ -490,6 +492,39 @@ double adaptive_parsimony_factor(double scaling, double frequency);
 // evolution's "replace the oldest" reads, so a migrant is the youngest member on arrival.
 void inject_migrants(std::vector<PopMember>& dst_pop, const std::vector<PopMember>& pool,
                      double frac, std::mt19937_64& rng, std::uint64_t& next_birth);
+
+// SR.jl Population.jl::sample_pop (StatsBase.sample(...; replace=false)): fill `out` with
+// min(k, n) DISTINCT indices from [0, n), in draw order (partial Fisher-Yates). `out` is
+// caller-owned scratch, reused across calls so the hot path does not allocate.
+void sample_without_replacement(std::size_t n, std::size_t k, std::mt19937_64& rng,
+                                std::vector<std::size_t>& out);
+
+// Parent selection (SR.jl best_of_sample): sample min(k, pop.size()) distinct members and
+// return the index of the winner by frequency-adjusted cost. p >= 1 is a deterministic
+// best-of-sample; 0 < p < 1 picks the rank-r best with probability proportional to
+// p*(1-p)^r. `pop` must be non-empty and k >= 1.
+std::size_t tournament_best(const std::vector<PopMember>& pop, std::size_t k,
+                            std::mt19937_64& rng, double parsimony, double y_norm,
+                            const RunningSearchStatistics& stats, double scaling,
+                            double p, std::vector<std::size_t>& scratch);
+
+// Outcome of fit_constants.
+struct FitResult {
+    double loss;                  // unscaled SSE of the returned tree; +Inf = no usable fit
+    bool improved;                // the constants were changed (strictly lower SSE)
+    std::uint64_t resid_evals;    // optimiser residual evaluations (>= 1)
+    std::uint64_t jac_evals;      // optimiser Jacobian builds
+    std::uint64_t forward_evals;  // extra real forward passes (0 or 1)
+};
+
+// Optimise `tree`'s constants in place. The tree is left unchanged when the fit failed or
+// its result is invalid on the data (loss +Inf). The optimiser only ever moves to a
+// strictly lower SSE, so `improved` is SR.jl _optimize_constants' `result.minimum <
+// baseline`. `pool`/`stk` are the caller's forward-pass scratch.
+FitResult fit_constants(Tree& tree, const std::shared_ptr<const Dataset>& data,
+                        const ConstantOptimizer& optimizer,
+                        const StopRequested& stop_requested, OptimizerScratch& scratch,
+                        std::vector<double>& pool, std::vector<double*>& stk);
 
 }  // namespace detail
 

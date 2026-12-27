@@ -68,7 +68,11 @@ decision named below.
 - `to_latex()` and `to_sympy()` render Pareto members for display only, serialized by
   the C++ core with no new dependency: LaTeX for typesetting, and Python that SymPy's
   `sympify()` parses (`^` means power in an expression string and xor in Python). The
-  plain `expression` strings remain what `predict()` evaluates.
+  plain `expression` strings are what you pass to `predict()` to choose a model.
+- Expression strings print constants to six significant digits, but predictions do not use
+  the rounded values: `expression_exact` and `recommended_exact` (and the matching
+  `pareto_front` column) hold the same models at full precision, and `predict()`,
+  `fitted()`, `residuals()` and `plot(type = "fit")` evaluate those.
 
 ## Data the search cannot use
 

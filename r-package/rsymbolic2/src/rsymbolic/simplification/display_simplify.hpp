@@ -16,7 +16,7 @@ namespace rsymbolic {
 // on anything that feeds evaluation/optimisation during evolution. It exists purely to
 // make the reported `expression_simplified` / `latex_simplified` strings shorter and
 // more readable; the frozen `expression` field (docs/48 D2) is untouched and remains
-// the predict() round-trip source.
+// what predict() evaluates, at full precision (docs/94).
 //
 // Two layers (docs/54; supersedes the docs/52 rule list):
 //

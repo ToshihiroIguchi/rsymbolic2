@@ -16,7 +16,7 @@ import {
 } from "./plots.js";
 import { renderInto } from "./latex.js";
 import { renderTree, treeSvgStandalone } from "./tree.js";
-import { predict } from "./predict.js";
+import { predict, evaluationExpression } from "./predict.js";
 import {
   copyText, pythonCall, rCall, paretoCsv, downloadText,
 } from "./export.js";
@@ -1984,9 +1984,9 @@ function selectEquation(i) {
   });
   drawParetoChart();
 
-  // Equation detail. Display surfaces prefer the simplified companions (docs/52);
-  // everything evaluated (predict below, Copy expression) stays on the raw string,
-  // which is the frozen round-trip source (docs/48 D2).
+  // Equation detail. Display surfaces prefer the simplified companions (docs/52). What is
+  // evaluated (predict below) is the searched tree at full precision (docs/94), never the
+  // simplified rewrite.
   const latex = front.latex_simplified ? front.latex_simplified[i] : front.latex[i];
   renderInto($("eq-latex"), latex, state.featureNames);
   const eqEl = $("eq-string");
@@ -2026,7 +2026,7 @@ function selectEquation(i) {
   $("fit-note").textContent = idx
     ? `Showing ${fmtInt(idx.length)} of ${fmtInt(state.X.length)} points.` : "";
   try {
-    const yhat = predict(front.expression[i], Xd);
+    const yhat = predict(evaluationExpression(front, i), Xd);
     if (residual) {
       drawResidual($("pred-canvas"), yd, yhat, { yLabel: state.targetName });
     } else {
@@ -2131,7 +2131,7 @@ function reportContext() {
   const yd = idx ? idx.map((k) => state.y[k]) : state.y;
   let fit = null;
   try {
-    const yhat = predict(front.expression[i], Xd);
+    const yhat = predict(evaluationExpression(front, i), Xd);
     fit = residual
       ? residualImage(yd, yhat, { yLabel: state.targetName })
       : fitImage(Xd, yd, yhat, { xLabel: state.featureNames[0], yLabel: state.targetName });

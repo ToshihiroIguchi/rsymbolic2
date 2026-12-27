@@ -6,8 +6,8 @@
 // operators, Python via `eval` in a restricted NumPy namespace — see
 // rsymbolic2/__init__.py::_eval_expression). We do the same here with a small, safe
 // recursive-descent parser (no `eval`), matching the grammar emitted by
-// tree.hpp::to_string: variables `x<i>`, `%.6g` constants (incl. inf / nan /
-// scientific), unary `name(arg)` for
+// tree.hpp::to_string / to_string_exact: variables `x<i>`, `%.6g` or `%.17g` constants
+// (incl. inf / nan / scientific), unary `name(arg)` for
 // neg/exp/log/sin/cos/sqrt/tanh/abs/square/inv/erf/sinh/cosh, and
 // fully-parenthesised binary `(a op b)` with op in + - * / ^. `neg`, `square` and `inv` are
 // no longer emitted — those nodes print as `(-x)`, `(x ^ 2)` and `(1 / x)` (docs/71) — but
@@ -253,6 +253,14 @@ function evalNode(node, row) {
 }
 
 // Public API ----------------------------------------------------------------------
+
+// The string to evaluate for member `i` of a Pareto front (docs/94). `front.expression`
+// is the displayed form, with constants rounded to 6 digits; `expression_exact` is the same
+// tree at full precision. A front from an engine build without it falls back to the
+// displayed string.
+export function evaluationExpression(front, i) {
+  return (front.expression_exact && front.expression_exact[i]) || front.expression[i];
+}
 
 // Parse an infix expression string into a reusable AST.
 export function parseExpression(str) {

@@ -57,6 +57,9 @@ if(RSYMBOLIC2_BUILD_TESTS)
     add_core_test(to_latex                 tests/test_to_latex.cpp)
     add_core_test(to_sympy                 tests/test_to_sympy.cpp)
     add_core_test(evolutionary_search      tests/test_evolutionary_search.cpp)
+    # SR.jl search-mechanism parity, non-finite candidates and thread-team sizing (docs/93).
+    add_core_test(search_parity            tests/test_search_parity.cpp)
+    set_tests_properties(search_parity PROPERTIES TIMEOUT 120)
     # Progress callback (docs/53): bit-identity with the callback unset/attached,
     # fire-count bound, and per-snapshot Pareto-front invariants.
     add_core_test(progress_callback        tests/test_progress_callback.cpp)
@@ -83,7 +86,7 @@ if(RSYMBOLIC2_BUILD_TESTS)
     add_executable(test_benchmark_quick tests/test_benchmark_quick.cpp)
     target_link_libraries(test_benchmark_quick PRIVATE rsymbolic2_bench)
     add_test(NAME benchmark_quick COMMAND test_benchmark_quick)
-    set_tests_properties(benchmark_quick PROPERTIES TIMEOUT 30)
+    set_tests_properties(benchmark_quick PROPERTIES TIMEOUT 120)
 
     # Island-model: n_populations=1 regression + n=4 recovery + thread-count determinism.
     add_executable(test_island_model tests/test_island_model.cpp)

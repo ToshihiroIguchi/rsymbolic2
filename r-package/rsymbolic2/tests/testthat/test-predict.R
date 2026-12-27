@@ -179,3 +179,84 @@ test_that("predict handles neg and square operators in expression", {
   preds <- predict(res, X)
   expect_true(all(is.finite(preds)))
 })
+
+# Predictions reproduce the reported loss (docs/94). The offset (x near 2000) is what
+# makes six-digit constants visible: rounding 1999.87654321 to 1999.88 shifts every
+# prediction, far beyond the tolerance below.
+offset_fit <- function(noise) {
+  x <- 2000 + seq(-3, 3, length.out = 40)
+  y <- 1.2345678901 * (x - 1999.87654321) + noise * sin(7 * seq_along(x))
+  X <- matrix(x, ncol = 1)
+  res <- symbolic_regression(
+    X, y, unary_ops = character(0), binary_ops = c("add", "sub", "mul"),
+    population_size = 60L, n_populations = 4L, generations = 100L, seed = 1L,
+    n_threads = 2L, verbosity = 0L)
+  list(X = X, y = y, res = res)
+}
+
+# The loss a displayed string stands for: the lowest among the models printing alike.
+shown_loss <- function(res, shown) {
+  min(c(res$pareto_front$loss[res$pareto_front$expression == shown],
+        res$loss[res$expression == shown]))
+}
+
+expect_loss <- function(fit, pred, loss) {
+  sst <- sum((fit$y - mean(fit$y))^2)
+  expect_lte(abs(sum((fit$y - pred)^2) - loss), 1e-9 * loss + 1e-20 * sst)
+}
+
+for (noise in c(0, 0.01)) {
+  test_that(paste("predictions reproduce the reported loss, noise =", noise), {
+    fit <- offset_fit(noise)
+    res <- fit$res
+    best <- res$recommended
+    loss <- res$pareto_front$loss[res$best_index]
+    expect_loss(fit, predict(res, fit$X), loss)
+    expect_loss(fit, predict(res), loss)
+    expect_loss(fit, fitted(res), loss)
+    expect_loss(fit, fit$y - residuals(res), loss)
+    expect_loss(fit, predict(res, fit$X, expression = best), shown_loss(res, best))
+    expect_loss(fit, predict(res, fit$X, expression = res$expression),
+                shown_loss(res, res$expression))
+    for (shown in res$pareto_front$expression) {
+      expect_loss(fit, predict(res, fit$X, expression = shown), shown_loss(res, shown))
+      expect_loss(fit, fitted(res, expression = shown), shown_loss(res, shown))
+    }
+    skip_if_not_installed("ggplot2")
+    drawn <- plot(res, type = "fit")$data$predicted
+    expect_loss(fit, drawn, loss)
+  })
+}
+
+test_that("a fit without the exact fields falls back to the displayed strings", {
+  fit <- offset_fit(0)
+  res <- fit$res
+  old <- res
+  old$expression_exact <- NULL
+  old$recommended_exact <- NULL
+  old$pareto_front$expression_exact <- NULL
+  expect_identical(predict(old, fit$X),
+                   predict(old, fit$X, expression = old$recommended))
+  expect_identical(predict(old, fit$X, expression = old$expression),
+                   predict(old, fit$X, expression = old$expression))
+  # The six-digit string misses the reported loss, which is what the exact fields
+  # repair: without this the tests above would not discriminate.
+  loss <- res$pareto_front$loss[res$best_index]
+  sst <- sum((fit$y - mean(fit$y))^2)
+  expect_gt(abs(sum((fit$y - predict(old, fit$X))^2) - loss), 1e-9 * loss + 1e-20 * sst)
+  # A string that is not one of the fit's own is evaluated as written.
+  expect_equal(predict(res, fit$X, expression = "x0 - 2000"), fit$X[, 1] - 2000)
+})
+
+test_that("models printing alike resolve to the lowest-loss exact form", {
+  obj <- structure(list(
+    expression = "(x0 + 1)", loss = 1, recommended = "(x0 + 1)",
+    expression_exact = "(x0 + 1.0000002)", recommended_exact = "(x0 + 1.0000001)",
+    pareto_front = data.frame(
+      expression = c("(x0 + 1)", "(x0 + 1)"), loss = c(2, 1),
+      expression_exact = c("(x0 + 1.0000001)", "(x0 + 1.0000002)")),
+    n_features = 1L), class = "rsymbolic2")
+  X <- matrix(0)
+  expect_identical(predict(obj, X), 1.0000001)
+  expect_identical(predict(obj, X, expression = "(x0 + 1)"), 1.0000002)
+})

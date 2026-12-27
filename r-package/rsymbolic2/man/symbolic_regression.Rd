@@ -133,7 +133,7 @@ value.  See \code{docs/69} and \code{docs/77}.
 (diffusion and Maxwell-Boltzmann profiles; Butler-Volmer and double-layer
 forms) that the other operators cannot build, because each needs its argument
 twice.  \code{"sinh"}/\code{"cosh"} are unguarded like \code{"exp"}: a large
-argument overflows and the loss guard rejects the candidate.  See
+argument overflows, which makes the candidate's loss infinite.  See
 \code{docs/62}.}
 
 \item{binary_ops}{Character vector of binary operators.  Recognised values:
@@ -142,7 +142,7 @@ Default is \code{c("add","sub","mul")}.
 \code{"pow"} is domain-guarded, matching \code{SymbolicRegression.jl}'s
 \code{safe_pow}: where \eqn{x^y} is undefined (a negative base under a
 fractional exponent, or 0 to a negative power) it yields \code{NaN}, which
-makes the loss non-finite and so rejects the candidate.  That rejection is
+makes the candidate's loss infinite, so it is never reported.  That is
 the purpose of the guard; it does not substitute a finite value.  See
 \code{docs/69} and \code{docs/77}.}
 
@@ -184,7 +184,8 @@ parsimony, borrowed from PySR / SymbolicRegression.jl (default \strong{1040},
 PySR's installed default; \code{0} disables it).
 When positive, tournament selection multiplies each candidate's base cost by
 \code{exp(adaptive_parsimony_scaling * f)}, where \code{f} is the normalised
-frequency of that candidate's complexity in a per-island running histogram.
+frequency of that candidate's complexity in a running histogram shared by all
+islands and updated once per iteration.
 This penalises \emph{over-represented} complexities rather than \emph{large}
 ones, so when the population piles up at a single size that size is pushed
 back. It is a self-balancing diversity pressure that counters the premature
@@ -416,7 +417,13 @@ A list of class \code{"rsymbolic2"} with elements:
       (display-only Python source that SymPy's \code{sympify()} parses; see
       \code{\link{to_sympy.rsymbolic2}}). \code{expression_simplified},
       \code{latex_simplified} and \code{sympy_simplified} are the same three
-      renderings of the display-simplified form (docs/52).}
+      renderings of the display-simplified form (docs/52).
+      \code{expression_exact} is \code{expression} with constants at full
+      precision, the form \code{\link{predict.rsymbolic2}} evaluates.}
+    \item{expression_exact, recommended_exact}{\code{expression} and
+      \code{recommended} with constants printed to 17 significant digits, so
+      that they reproduce the fitted doubles exactly. The shorter strings are for
+      display; prediction uses these.}
     \item{n_obs}{Number of training observations (rows of \code{X}).}
     \item{sst}{Total sum of squares of \code{y} about its (weighted) mean on
       the training data; basis for the \code{r_squared} column reported by

@@ -93,8 +93,15 @@ values, so those are "PySR's defaults".
 ### B1. Frequency-adaptive parsimony (`AdaptiveParsimony.jl`, `Population.jl`)
 - `frequencies`: a histogram over complexity, length **`maxsize`** (= 30), init all 1.0.
 - `normalized_frequencies = frequencies ./ sum(frequencies)` → **sums to 1**, uniform
-  baseline `1/maxsize ≈ 0.033`. Refreshed once per cycle; raw counts accumulate, with a
-  sliding `window_size = 100000` (`move_window!` subtracts from the largest bins).
+  baseline `1/maxsize ≈ 0.033`.
+- **One** `RunningSearchStatistics` per output, shared by all populations. Once per
+  iteration and population, `update_frequencies!` counts every member of the population as it
+  stands after `optimize_and_simplify_population` and before migration
+  (`SymbolicRegression.jl:908`); `normalize_frequencies!` runs once at the start of each
+  iteration on a copy (`:1113`), so the snapshot is fixed for the iteration; initial
+  populations are not counted. `move_window!` (`:983`, `window_size = 100000`) subtracts the
+  excess evenly from the bins above 1, never taking a bin below 1.
+  rsymbolic2 matches this per epoch (`docs/93`).
 - Tournament cost (`_best_of_sample`), when `use_frequency_in_tournament`:
   ```
   frequency        = (0 < size <= maxsize) ? normalized_frequencies[size] : 0
@@ -111,11 +118,10 @@ values, so those are "PySR's defaults".
   only guard is against double overflow (exponent ≤ 700, a cap that cannot bind before
   `exp` itself would overflow). `detail::adaptive_parsimony_factor`, pinned by the
   island-model unit test.
-- **rsymbolic2 divergence to fix:** the histogram is currently sized `max_nodes+2` (=52),
-  not `maxsize` (=30); with `max_nodes=30` and a `maxsize`-exact size (drop the `+2`,
-  frequency 0 outside `[1,maxsize]`), the normalisation and the 1040 value transfer
-  exactly. (The earlier docs/24–27 claim that PySR's value is "~20" and that our scale
-  "differs" was **wrong** — it is 1040 over a sum-to-1 / maxsize histogram.)
+- **Histogram size (done).** rsymbolic2 sizes the histogram exactly by `maxsize`, frequency
+  0 outside `[1,maxsize]`, so the normalisation and the 1040 value transfer exactly. (The
+  earlier docs/24–27 claim that PySR's value is "~20" and that our scale "differs" was
+  **wrong** — it is 1040 over a sum-to-1 / maxsize histogram.)
 
 ### B2. Cost = normalised loss + linear parsimony (`LossFunctions.jl::loss_to_cost`)
 ```
@@ -128,9 +134,11 @@ NMSE-like ratio. rsymbolic2's `loss/y_norm + parsimony*complexity` (with
 `parsimony=0`, cost is the normalised loss alone.
 
 ### B3. Tournament (`_best_of_sample`)
-Sample `tournament_selection_n` (15) members, rank by `adjusted_cost`, pick rank `r`
-with probability `p(1-p)^r`, `p = tournament_selection_p` (**0.982**). rsymbolic2's
-`tournament_best` already implements this; only the default `p` and `n` must change.
+Sample `tournament_selection_n` (15) **distinct** members (`Population.jl:104`,
+`StatsBase.sample(...; replace=false)`), rank by `adjusted_cost`, pick rank `r`
+with probability `p(1-p)^r`, `p = tournament_selection_p` (**0.982**).
+`detail::tournament_best` implements this, clamping the sample to the population size
+(`docs/93`).
 
 ### B4. Migration
 - Ring migration every iteration (`fraction_replaced = 0.00036`, `topn = 12`).
@@ -244,6 +252,12 @@ a fresh PySR-faithful Feynman re-measurement vs SR.jl (task #4). The prior
 adaptive-parsimony "default OFF" decision (docs/24, docs/27) is **superseded** by this
 parity rule: PySR ships it ON at 1040, so rsymbolic2 now does too.
 
+**Parity and safety fixes (2026-12-27, `docs/93`).** Tournament sampling without
+replacement; birth re-stamp after a successful constant optimisation; only a NaN child loss is
+rejected (an infinite one is accepted, as in SR.jl); one shared complexity histogram counted
+once per epoch with SR.jl's window decay; and an out-of-bounds scratch access when
+`n_threads` exceeded `omp_get_max_threads()`.
+
 **Search-behaviour gaps closed (2026-06-23).** Four PySR-default search behaviours that
 were absent or wrong (the mutation/parsimony settings were already matched; these are the
 *mechanisms* the settings drive — see `docs/29` A#9, B#6/#8/#9, D#5):
@@ -254,8 +268,9 @@ were absent or wrong (the mutation/parsimony settings were already matched; thes
   `old_freq/new_freq` over parent/child complexity frequencies (SR.jl `next_generation`),
   separate from the tournament-cost penalty (`SearchOptions.use_frequency`, default true).
 - **`condition_mutate_constant!`** weight scaling `min(8,n_const)/8` in `mutate()`.
-- **`skip_mutation_failures`**: a mutation that cannot apply (or yields a non-finite loss)
-  is skipped as a no-op cycle, not replaced by a randomized tree.
+- **`skip_mutation_failures`**: a mutation that cannot apply (or yields a NaN loss;
+  corrected from "non-finite", `docs/93`) is skipped as a no-op cycle, not replaced by a
+  randomized tree.
 Verified: 19/19 standalone C++ tests pass; full R testthat suite passes; bounded Feynman
 sanity check recovers (e.g. gaussian NMSE≈3e-12). **Windows correctness fix shipped
 alongside:** `sse_current`'s scratch was a function-local `static thread_local`, whose

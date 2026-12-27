@@ -59,8 +59,8 @@ inline Dual exp(const Dual& a) {
 //     safe_log(x) = x > 0 ? log(x) : NaN
 // Same rationale as safe_sqrt below, but the hole this closes is subtler and was missed
 // when safe_sqrt was fixed (docs/69 §7 called an unguarded log "equivalent in effect",
-// on the reasoning that log(x<=0) is non-finite either way so the candidate is rejected
-// either way). That reasoning skips a step: rejection happens on the FINAL loss, not at
+// on the reasoning that log(x<=0) is non-finite either way so the candidate's loss is
+// infinite either way). That reasoning skips a step: the test is on the FINAL loss, not at
 // the operator, and -Inf is not a fixed point of the operator set. A downstream operator
 // can map it back to a finite value, so the candidate survives:
 //     exp(log(0))  = exp(-Inf)  =  0     tanh(log(0)) = tanh(-Inf) = -1
@@ -96,8 +96,9 @@ inline Dual cos(const Dual& a) {
 // safe_sqrt, mirroring SymbolicRegression.jl Operators.jl:
 //     safe_sqrt(x) = x >= 0 ? sqrt(x) : NaN
 // The NaN is the point: it makes the loss non-finite, and sse_current() turns a
-// non-finite residual into kInf, which rejects the candidate — exactly SR.jl's
-// NaN-cost rejection. This codebase used to return 0 here instead, on the reasoning
+// non-finite residual into kInf — SR.jl's loss of Inf for an incomplete evaluation. Such a
+// candidate loses every comparison against a valid one and is never reported (docs/93).
+// This codebase used to return 0 here instead, on the reasoning
 // that NaN would poison the LM solver. It does not: self_lm_optimizer.cpp clamps
 // non-finite residuals and Jacobian entries to kLargeResidual, so the solver simply
 // steps away. Returning 0 meanwhile let expressions survive that PySR discards, and

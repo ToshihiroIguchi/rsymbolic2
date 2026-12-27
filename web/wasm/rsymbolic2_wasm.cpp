@@ -405,6 +405,7 @@ val run(val opts) {
         std::vector<std::string> pf_expr, pf_latex, pf_sympy;
         std::vector<std::string> pf_expr_simplified, pf_latex_simplified, pf_sympy_simplified;
         std::vector<int>         pf_complexity_simplified;
+        std::vector<std::string> pf_expr_exact;
         for (std::size_t i = 0; i < res.pareto_front.size(); ++i) {
             const auto& m = res.pareto_front[i];
             pf_complexity.push_back(m.complexity);
@@ -425,12 +426,20 @@ val run(val opts) {
             // apparent contradiction. Complexity is tree.size() throughout the core
             // (evolutionary_search.cpp), so the same definition applies here.
             pf_complexity_simplified.push_back(static_cast<int>(simplified.size()));
+            // What predict.js evaluates: the same tree at full precision (docs/94).
+            pf_expr_exact.push_back(to_string_exact(m.tree));
         }
 
         const int n_front = static_cast<int>(res.pareto_front.size());
         std::string recommended = res.expression;
-        if (n_front > 0 && res.best_index >= 0 && res.best_index < n_front)
-            recommended = to_string(res.pareto_front[static_cast<std::size_t>(res.best_index)].tree);
+        const std::string expression_exact = to_string_exact(res.tree);
+        std::string recommended_exact = expression_exact;
+        if (n_front > 0 && res.best_index >= 0 && res.best_index < n_front) {
+            const Tree& best_tree =
+                res.pareto_front[static_cast<std::size_t>(res.best_index)].tree;
+            recommended = to_string(best_tree);
+            recommended_exact = to_string_exact(best_tree);
+        }
 
         val pareto = val::object();
         pareto.set("complexity", to_js_array(pf_complexity));
@@ -443,6 +452,7 @@ val run(val opts) {
         pareto.set("latex_simplified",      to_js_array(pf_latex_simplified));
         pareto.set("sympy_simplified",      to_js_array(pf_sympy_simplified));
         pareto.set("complexity_simplified", to_js_array(pf_complexity_simplified));
+        pareto.set("expression_exact",      to_js_array(pf_expr_exact));
 
         val eval_counts = val::object();
         eval_counts.set("forward",      static_cast<double>(res.n_forward_evals));
@@ -469,6 +479,8 @@ val run(val opts) {
         result.set("seed_used",    static_cast<double>(res.seed_used));  // < 2^53: exact
         result.set("eval_counts",  eval_counts);
         result.set("pareto_front", pareto);
+        result.set("expression_exact",  expression_exact);
+        result.set("recommended_exact", recommended_exact);
         return result;
     } catch (const std::exception& e) {
         val err = val::object();

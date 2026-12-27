@@ -13,7 +13,7 @@ round-trip tests skip when it is absent; the ones that need only the string do n
 import numpy as np
 import pytest
 
-from rsymbolic2 import symbolic_regression
+from rsymbolic2 import _eval_expression, symbolic_regression
 
 sympy = pytest.importorskip("sympy", reason="SymPy is a dev-only check, not a dependency")
 
@@ -83,7 +83,9 @@ def test_sympy_parses_without_undefined_functions():
 def test_sympy_round_trips_to_the_same_numbers_as_predict():
     """The exported string must evaluate to what the engine evaluates.
 
-    Compared against predict() on the training inputs, over the whole front. Points
+    Compared against the displayed ``expression`` evaluated as written, on the training
+    inputs, over the whole front: both carry six-digit constants, whereas predict() uses
+    the full-precision form (docs/94). Points
     where the engine's domain guards fire (NaN) are excluded and reported separately:
     the export is the MATHEMATICAL form, and SymPy has no safe_sqrt.
     """
@@ -95,7 +97,7 @@ def test_sympy_round_trips_to_the_same_numbers_as_predict():
         expr = sympy.sympify(m["sympy"])
         f = sympy.lambdify((x0, x1), expr, "numpy")
         got = np.asarray(f(X[:, 0], X[:, 1]), dtype=float) * np.ones(X.shape[0])
-        want = res.predict(X, expression=m["expression"])
+        want = _eval_expression(m["expression"], X)
         ok = np.isfinite(want) & np.isfinite(got)
         assert ok.sum() > 0, f"member {i} produced no comparable points"
         np.testing.assert_allclose(got[ok], want[ok], rtol=1e-8, atol=1e-8)
