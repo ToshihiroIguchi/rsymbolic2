@@ -330,6 +330,7 @@ cpp11::writable::list symbolic_regression_cpp(
     cpp11::writable::strings  pf_expr_simplified;
     cpp11::writable::strings  pf_latex_simplified;
     cpp11::writable::strings  pf_sympy_simplified;
+    cpp11::writable::strings  pf_expr_exact;
     for (std::size_t i = 0; i < res.pareto_front.size(); ++i) {
         const auto& m = res.pareto_front[i];
         pf_complexity.push_back(m.complexity);
@@ -344,6 +345,8 @@ cpp11::writable::list symbolic_regression_cpp(
         pf_expr_simplified.push_back(to_string(simplified));
         pf_latex_simplified.push_back(to_latex(simplified));
         pf_sympy_simplified.push_back(to_sympy(simplified));
+        // What predict() evaluates: the same tree at full precision (docs/94).
+        pf_expr_exact.push_back(to_string_exact(m.tree));
     }
 
     // Recommended ("best") accuracy/complexity trade-off from the Pareto front
@@ -353,10 +356,13 @@ cpp11::writable::list symbolic_regression_cpp(
     std::string recommended = res.expression;
     std::string recommended_simplified = res.expression_simplified;
     int best_index_r = (n_front > 0) ? (res.best_index + 1) : NA_INTEGER;
+    std::string expression_exact = to_string_exact(res.tree);
+    std::string recommended_exact = expression_exact;
     if (res.best_index >= 0 && res.best_index < n_front) {
         const Tree& best_tree = res.pareto_front[static_cast<std::size_t>(res.best_index)].tree;
         recommended = to_string(best_tree);
         recommended_simplified = to_string(display_simplify(best_tree));
+        recommended_exact = to_string_exact(best_tree);
     }
 
     cpp11::writable::data_frame pareto_front({
@@ -368,7 +374,8 @@ cpp11::writable::list symbolic_regression_cpp(
         "sympy"_nm                 = pf_sympy,
         "expression_simplified"_nm = pf_expr_simplified,
         "latex_simplified"_nm      = pf_latex_simplified,
-        "sympy_simplified"_nm      = pf_sympy_simplified
+        "sympy_simplified"_nm      = pf_sympy_simplified,
+        "expression_exact"_nm      = pf_expr_exact
     });
 
     // Evaluation accounting (reporting only): counts are exposed as doubles because R
@@ -405,7 +412,9 @@ cpp11::writable::list symbolic_regression_cpp(
         "n_evals"_nm               = static_cast<double>(res.n_evals),
         "eval_counts"_nm           = eval_counts,
         // Below 2^53 by construction, so the double is exact.
-        "seed_used"_nm             = static_cast<double>(res.seed_used)
+        "seed_used"_nm             = static_cast<double>(res.seed_used),
+        "expression_exact"_nm      = expression_exact,
+        "recommended_exact"_nm     = recommended_exact
     });
     result.attr("class") = "rsymbolic2";
     return result;

@@ -3,6 +3,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -391,7 +392,44 @@ void test_negative_constant_round_trip() {
     CHECK(evaluate<double>(pb, row, initial_constants(pb).data()) > 0.0);
 }
 
+// to_string_exact() is what predict() evaluates (docs/94): every finite constant must come
+// back bit for bit. to_string() stays the six-digit displayed form.
+void test_to_string_exact_round_trip() {
+    const double values[] = {
+        0.1, 1.0 / 3.0, 2000.000123456789, -1999.8765432109876, 3.141592653589793,
+        -0.0, 0.0, 1e-300, -1.2345678901234567e-308, 4.9406564584124654e-324,
+        1.7976931348623157e308, 9007199254740993.0, -1e17};
+    for (double v : values) {
+        // A constant as a right operand, a power base and a squared operand: the last two
+        // exercise the negative-literal parentheses.
+        const Node c = constant_node(0, v);
+        const Tree trees[] = {
+            {variable_node(0), c, binary_node(BinaryOp::Add)},
+            {c, variable_node(0), binary_node(BinaryOp::Pow)},
+            {c, unary_node(UnaryOp::Square)},
+        };
+        for (const Tree& tree : trees) {
+            Tree parsed;
+            std::string error;
+            CHECK(parse_expression(to_string_exact(tree), "x0", 0, parsed, error));
+            reindex_constants(parsed);
+            const std::vector<double> got = initial_constants(parsed);
+            // The value under test is the first constant (a squared operand prints as
+            // `^ 2`, which parses back with a second one).
+            CHECK(!got.empty() && std::memcmp(&got[0], &v, sizeof(double)) == 0);
+        }
+    }
+
+    const Tree tree = {constant_node(0, -1.0 / 3.0), constant_node(1, 2000.000123456789),
+                       binary_node(BinaryOp::Pow)};
+    CHECK(to_string(tree) == "((-0.333333) ^ 2000)");
+    CHECK(to_string_exact(tree) == "((-0.33333333333333331) ^ 2000.000123456789)");
+    const Tree longest = {constant_node(0, -1.2345678901234567e-308)};
+    CHECK(to_string_exact(longest) == "-1.2345678901234567e-308");
+}
+
 int main() {
+    test_to_string_exact_round_trip();
     test_linear_value();
     test_exp_value();
     test_gradient_matches_finite_difference();

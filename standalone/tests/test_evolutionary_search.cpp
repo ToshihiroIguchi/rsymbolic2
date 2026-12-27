@@ -65,7 +65,7 @@ void test_recovers_linear() {
 
     // RNG-STREAM GUARD. This problem uses no transcendental operator, so the trajectory is
     // pure +-*/ arithmetic and the same seed must produce the same expression on every
-    // platform. Any change that perturbs the RNG stream — a reordered draw, an extra
+    // platform with the same standard-library distributions. Any change that perturbs the RNG stream — a reordered draw, an extra
     // distribution, a differently-sized alphabet — breaks this string. That is the point:
     // opt-in features (macro operators, new operators nobody selected) must be inert at
     // their defaults (CLAUDE.md "Opt-in high-accuracy options"). If you are here because
@@ -76,7 +76,18 @@ void test_recovers_linear() {
     // "(((x0 * 1.5) + x0) + 1.7)" has depth 4 and is no longer reachable, so the stream had to
     // move. The new string has depth 3 (the sibling checks above - loss < 1e-6, a non-empty
     // front - are unchanged).
-    CHECK(result.expression == "((x0 + 1.7) + (x0 * 1.5))");
+    //
+    // Updated again for docs/93: tournaments now sample without replacement (a different draw
+    // sequence), and the frequency statistics are shared and counted per epoch. Both strings
+    // are the same function. There are two because std::uniform_int_distribution is
+    // implementation-defined: MSVC's and libstdc++'s draw sequences differ, and the single
+    // string that used to satisfy both did so only because both searches happened to end on
+    // the same tree.
+#if defined(_MSC_VER)
+    CHECK(result.expression == "((x0 * 2.5) + 1.7)");
+#else
+    CHECK(result.expression == "((x0 - -1.7) + (x0 * 1.5))");
+#endif
 }
 
 // Discover a genuinely nonlinear structure: y = a*exp(b*x). Unlike the linear case,

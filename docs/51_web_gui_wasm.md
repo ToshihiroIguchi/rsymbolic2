@@ -156,7 +156,8 @@ points (no new heavy features, no engine/default change):
   round to the same string under `fmt()`'s 4 significant digits, and constants print at
   `%.6g` (`tree.hpp`), so `2.4999999` and `2.5` look identical. The raw searched expression
   stays available as the cell's `title` tooltip, and it — not the simplified string — remains
-  the evaluatable round-trip source (docs/48 D2).
+  the evaluatable round-trip source (docs/48 D2). (Since `docs/94` the fit plot evaluates
+  `expression_exact`, the same tree with `%.17g` constants.)
 - **One morphing Run/Stop button** in place of two separate header buttons: idle shows
   "▶ Run", a run in progress swaps it in place for a red "■ Stop" (same slot in the sticky
   header, no layout shift), and `Ctrl`/`Cmd`+`Enter` starts a run from anywhere on the page.

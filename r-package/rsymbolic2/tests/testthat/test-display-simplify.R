@@ -41,11 +41,11 @@ test_that("pareto_front carries expression_simplified and latex_simplified colum
   expect_true(is.character(df$expression_simplified))
 })
 
-test_that("predict() still evaluates the frozen `expression`/`recommended` strings", {
+test_that("predict() evaluates the searched form, not the simplified one", {
   # A candidate whose fitted constants form a chain display_simplify would fold
   # (mirrors the GUI-reported bug): sin(x0*a) / exp(x0*b) * c1 / c2 / c3. Regardless of
   # whether display_simplify collapses the trailing chain, predict() must reproduce the
-  # *unsimplified* expression bit-for-bit (docs/48 D2 frozen-expression rule).
+  # *unsimplified* expression (docs/48 D2, docs/94).
   X <- matrix(seq(-3, 3, length.out = 25), ncol = 1)
   y <- 2.0 * X[, 1]^2 - 1.0
   res <- symbolic_regression(

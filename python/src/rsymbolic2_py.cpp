@@ -337,6 +337,7 @@ py::dict symbolic_regression_cpp(
     const std::vector<double> scores = pareto_scores(res.pareto_front);
     py::list pf_complexity, pf_loss, pf_score, pf_expr, pf_latex, pf_sympy;
     py::list pf_expr_simplified, pf_latex_simplified, pf_sympy_simplified;
+    py::list pf_expr_exact;
     for (std::size_t i = 0; i < res.pareto_front.size(); ++i) {
         const auto& m = res.pareto_front[i];
         pf_complexity.append(m.complexity);
@@ -350,6 +351,8 @@ py::dict symbolic_regression_cpp(
         pf_expr_simplified.append(to_string(simplified));
         pf_latex_simplified.append(to_latex(simplified));
         pf_sympy_simplified.append(to_sympy(simplified));
+        // What predict() evaluates: the same tree at full precision (docs/94).
+        pf_expr_exact.append(to_string_exact(m.tree));
     }
 
     // Recommended ("best") trade-off; best_index is 0-based in C++ and is kept 0-based
@@ -357,11 +360,16 @@ py::dict symbolic_regression_cpp(
     const int n_front = static_cast<int>(res.pareto_front.size());
     std::string recommended = res.expression;
     py::object best_index = py::none();
+    const std::string expression_exact = to_string_exact(res.tree);
+    std::string recommended_exact = expression_exact;
     if (n_front > 0) {
         best_index = py::int_(res.best_index);
-        if (res.best_index >= 0 && res.best_index < n_front)
-            recommended =
-                to_string(res.pareto_front[static_cast<std::size_t>(res.best_index)].tree);
+        if (res.best_index >= 0 && res.best_index < n_front) {
+            const Tree& best_tree =
+                res.pareto_front[static_cast<std::size_t>(res.best_index)].tree;
+            recommended = to_string(best_tree);
+            recommended_exact = to_string_exact(best_tree);
+        }
     }
 
     py::dict result;
@@ -398,7 +406,10 @@ py::dict symbolic_regression_cpp(
         py::arg("sympy")                  = pf_sympy,
         py::arg("expression_simplified")  = pf_expr_simplified,
         py::arg("latex_simplified")       = pf_latex_simplified,
-        py::arg("sympy_simplified")       = pf_sympy_simplified);
+        py::arg("sympy_simplified")       = pf_sympy_simplified,
+        py::arg("expression_exact")       = pf_expr_exact);
+    result["expression_exact"]  = expression_exact;
+    result["recommended_exact"] = recommended_exact;
     return result;
 }
 

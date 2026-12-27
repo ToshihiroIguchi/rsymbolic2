@@ -85,11 +85,11 @@ test_that("erf operator: y = erf(x) is recoverable, and predict() agrees", {
   expect_true(is.finite(res$loss))
   expect_false(is.nan(res$loss))
   expect_lt(res$loss, 1e-3)
-  # predict() re-parses the expression string in R, where erf is not a base function:
-  # the shim must reproduce the core's std::erf, not merely something erf-shaped. The
-  # tolerance is loose because the printed constants carry only "%.6g" digits (docs/48
-  # D2), not because the shim is approximate -- a wrong erf misses by far more.
-  expect_equal(sum((y - predict(res, X))^2), res$loss, tolerance = 1e-3)
+  # predict() re-parses the expression in R, where erf is not a base function: the shim
+  # must reproduce the core's std::erf, not merely something erf-shaped. The floor
+  # covers a near-exact fit, where pnorm and std::erf differ by rounding.
+  sse <- sum((y - predict(res, X))^2)
+  expect_lte(abs(sse - res$loss), 1e-9 * res$loss + 1e-20 * sum((y - mean(y))^2))
 })
 
 test_that("sinh/cosh operators: y = sinh(x) is recoverable", {

@@ -244,9 +244,14 @@ inline void set_constants(Tree& tree, const std::vector<double>& constants) {
     }
 }
 
-// Render a tree as a human-readable infix string. This is the frozen round-trip form:
-// predict() parses it back in R, Python and JavaScript, and every display surface shows
-// it, so a change here is a change to all of them at once.
+// Render a tree as a human-readable infix string. This is the frozen displayed form:
+// every display surface shows it, and predict() in R, Python and JavaScript parses the
+// same grammar back, so a change here is a change to all of them at once.
+//
+// It comes in two precisions from the one renderer below. to_string() prints constants
+// with "%.6g" and is what is shown. to_string_exact() prints them with "%.17g", which
+// reproduces every finite double bit for bit, and is what predict() evaluates so that
+// predictions reproduce the reported loss (docs/94).
 //
 // Three unaries render as operators rather than as calls, because notation exists for
 // them and `square`/`inv`/`neg` are the engine's internal names, not anything a reader
@@ -286,16 +291,19 @@ inline void set_constants(Tree& tree, const std::vector<double>& constants) {
 // the tree). Parsers still accept `square(...)`, `inv(...)` and `neg(...)` —
 // op_names.hpp keeps the names, and the predict wrappers keep the bindings — so strings
 // saved by an earlier version continue to evaluate.
-inline std::string to_string(const Tree& tree) {
+namespace detail {
+
+// `constant_format` is a printf format consuming exactly one double.
+inline std::string render_tree(const Tree& tree, const char* constant_format) {
     std::vector<std::string> stack;
     std::vector<char> bare_negative;  // parallel to `stack`: entry is a bare `-literal`
     stack.reserve(tree.size());
     bare_negative.reserve(tree.size());
-    char buf[32];
+    char buf[32];  // the longest "%.17g" double, "-1.2345678901234567e-308", is 24 chars
     for (const Node& node : tree) {
         switch (node.kind) {
             case NodeKind::Constant:
-                std::snprintf(buf, sizeof(buf), "%.6g", node.value);
+                std::snprintf(buf, sizeof(buf), constant_format, node.value);
                 stack.emplace_back(buf);
                 bare_negative.push_back(buf[0] == '-');
                 break;
@@ -337,6 +345,16 @@ inline std::string to_string(const Tree& tree) {
         }
     }
     return stack.empty() ? std::string() : stack.back();
+}
+
+}  // namespace detail
+
+inline std::string to_string(const Tree& tree) {
+    return detail::render_tree(tree, "%.6g");
+}
+
+inline std::string to_string_exact(const Tree& tree) {
+    return detail::render_tree(tree, "%.17g");
 }
 
 }  // namespace rsymbolic

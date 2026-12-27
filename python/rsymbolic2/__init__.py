@@ -295,8 +295,13 @@ class SymbolicRegressionResult:
     expression_simplified : Optional[str]
         Display-only, algebraically-simplified rewrite of ``expression`` (docs/52) —
         e.g. collapses a chain of constant multiplications/divisions into one constant.
-        Never used by :meth:`predict`; ``expression`` remains the evaluatable
-        round-trip source (docs/48 D2).
+        Never used by :meth:`predict`.
+    expression_exact : Optional[str]
+        ``expression`` with constants printed to 17 significant digits, so they
+        reproduce the fitted doubles exactly. This is the form :meth:`predict`
+        evaluates; ``expression`` (six digits) is for display.
+    recommended_exact : Optional[str]
+        The same full-precision form of ``recommended``.
     loss : float
         Training loss (sum of squared residuals, or weighted SSE) of ``expression``.
     complexity : int
@@ -311,7 +316,7 @@ class SymbolicRegressionResult:
     pareto_front : list[dict]
         Non-dominated ``{"complexity", "loss", "score", "r_squared", "expression",
         "latex", "sympy", "expression_simplified", "latex_simplified",
-        "sympy_simplified"}`` trade-offs, sorted by
+        "sympy_simplified", "expression_exact"}`` trade-offs, sorted by
         increasing complexity. ``score`` is the drop in log-loss per unit of added
         complexity relative to the next-simpler member — the value ``model_selection``
         ranks by; ``0.0`` for the simplest member. ``r_squared`` is the training
@@ -321,8 +326,8 @@ class SymbolicRegressionResult:
         ``sympify()`` parses; see :meth:`sympy`. ``expression_simplified``/
         ``latex_simplified``/``sympy_simplified`` are those three renderings of a
         further algebraically-simplified (display-only) rewrite (docs/52) — never
-        used by :meth:`predict`, which always evaluates the frozen
-        ``expression``/``recommended`` strings.
+        used by :meth:`predict`. ``expression_exact`` is ``expression`` at full
+        precision, which :meth:`predict` evaluates.
     n_obs : Optional[int]
         Number of training observations (rows of ``X``).
     sst : Optional[float]
@@ -369,12 +374,15 @@ class SymbolicRegressionResult:
         self.expression: str = raw["expression"]
         # Display-only companion to `expression` (docs/52): a shorter/more-readable
         # algebraic rewrite. None when the raw dict predates this field. Never used by
-        # predict() (docs/48 D2 frozen-expression rule: `expression` stays the
-        # evaluatable round-trip source).
+        # predict().
         self.expression_simplified: Optional[str] = raw.get("expression_simplified")
         self.loss: float = raw["loss"]
         self.complexity: int = raw["complexity"]
         self.recommended: str = raw["recommended"]
+        # Full-precision forms of the two displayed strings, which predict() evaluates
+        # (docs/94). None when the raw dict predates these fields.
+        self.expression_exact: Optional[str] = raw.get("expression_exact")
+        self.recommended_exact: Optional[str] = raw.get("recommended_exact")
         self.best_index: Optional[int] = raw["best_index"]
         self.n_obs: Optional[int] = raw.get("n_obs")
         self.sst: Optional[float] = raw.get("sst")
@@ -397,6 +405,7 @@ class SymbolicRegressionResult:
         # later; .get() keeps an older compiled extension loadable.
         pf_sympy = pf.get("sympy", [None] * n_pf)
         pf_sympy_simplified = pf.get("sympy_simplified", [None] * n_pf)
+        pf_expr_exact = pf.get("expression_exact", [None] * n_pf)
         self.pareto_front = [
             {
                 "complexity": c,
@@ -409,11 +418,12 @@ class SymbolicRegressionResult:
                 "expression_simplified": es,
                 "latex_simplified": ts,
                 "sympy_simplified": ys,
+                "expression_exact": ex,
             }
-            for c, l, s, e, t, y, es, ts, ys in zip(
+            for c, l, s, e, t, y, es, ts, ys, ex in zip(
                 pf["complexity"], pf["loss"], pf["score"], pf["expression"],
                 pf["latex"], pf_sympy, pf_expr_simplified, pf_latex_simplified,
-                pf_sympy_simplified,
+                pf_sympy_simplified, pf_expr_exact,
             )
         ]
         self.n_features: int = n_features
@@ -445,10 +455,17 @@ class SymbolicRegressionResult:
         expression : str, optional
             Which expression to evaluate. Defaults to :attr:`recommended` (the
             Pareto "best"). Pass :attr:`expression` for the lowest-loss model, or any
-            string from :attr:`pareto_front`.
+            ``"expression"`` string from :attr:`pareto_front`.
 
         Notes
         -----
+        The reported expression strings print constants to six significant digits.
+        The default, and any string equal to a reported ``expression`` of this fit,
+        are evaluated from the full-precision form of the same model
+        (``recommended_exact`` / ``expression_exact``), so predictions on the
+        training data reproduce the reported ``loss``. Any other string is evaluated
+        as written.
+
         NumPy's operators agree with the guarded operators used during training on the
         ordinary out-of-domain cases: ``np.sqrt`` of a negative number, and ``pow(x, y)``
         nodes (rendered ``x ^ y``, evaluated with ``**``) for a negative base under a
@@ -466,8 +483,31 @@ class SymbolicRegressionResult:
                 f"newdata has {X.shape[1]} column(s) but the model was fitted on "
                 f"{self.n_features} feature(s)."
             )
-        expr = self.recommended if expression is None else expression
-        return _eval_expression(expr, X)
+        return _eval_expression(self._evaluation_expression(expression), X)
+
+    def _evaluation_expression(self, expression: Optional[str]) -> str:
+        """The string to evaluate for a requested ``expression`` (docs/94).
+
+        The one place this is decided, so every evaluating method agrees. A string
+        equal to a displayed ``expression`` of this fit stands for that model, so its
+        full-precision form is returned (the lowest-loss one if several models print
+        alike). Results built or pickled without the ``*_exact`` fields fall back to
+        the displayed string.
+        """
+        if expression is None:
+            return getattr(self, "recommended_exact", None) or self.recommended
+        models = [
+            (m["loss"], m["expression"], m.get("expression_exact"))
+            for m in self.pareto_front
+        ]
+        models.append(
+            (self.loss, self.expression, getattr(self, "expression_exact", None))
+        )
+        matches = [
+            (loss, exact) for loss, shown, exact in models
+            if shown == expression and exact
+        ]
+        return min(matches, key=lambda m: m[0])[1] if matches else expression
 
     def get_best(self, index: Optional[int] = None) -> dict:
         """Return a Pareto-front member as a dict.
@@ -546,8 +586,8 @@ class SymbolicRegressionResult:
         this rendering is valid under ``sympify()``, ``parse_expr()``, ``eval()``
         and NumPy alike.
 
-        Display-only, like :meth:`latex`: :meth:`predict` keeps using the
-        ``expression`` strings. **This is the mathematical form, not the
+        Display-only, like :meth:`latex`, with constants rounded to six significant
+        digits; :meth:`predict` uses the full-precision form (docs/94). **This is the mathematical form, not the
         engine's.** rsymbolic2's operators are domain-guarded — ``sqrt``, ``log``
         and ``^`` return NaN outside their domain, where SymPy returns a complex
         or symbolic value. Use :meth:`predict` to evaluate, and this to
@@ -846,7 +886,7 @@ class SymbolicRegressionResult:
         if expr is None:
             # Display surfaces prefer the display-simplified companion (docs/52), which is
             # what repr() and the LaTeX rendering already show; `recommended` stays the
-            # frozen evaluatable string and the fallback for older result dicts.
+            # frozen displayed string and the fallback for older result dicts.
             best = (
                 self.pareto_front[self.best_index]
                 if self.best_index is not None and self.pareto_front
@@ -1158,18 +1198,19 @@ def symbolic_regression(
         here exists in SymbolicRegression.jl with the same meaning.) ``square``
         (x**2) and ``inv`` (1/x) are single-node forms of structures that otherwise
         cost a ``pow``/``div`` plus a fitted constant; ``inv`` is unguarded like
-        ``div``, so a zero argument yields a non-finite value that the loss guard
-        rejects. ``erf``/``sinh``/``cosh`` are physical-science motifs the primitive
+        ``div``, so a zero argument yields a non-finite value and an
+        infinite loss. ``erf``/``sinh``/``cosh`` are physical-science motifs the primitive
         set cannot reach (each needs its argument twice, so a macro cannot express
         it); ``sinh``/``cosh`` are unguarded like ``exp`` and overflow to a
         non-finite value for a large argument (docs/62). ``sqrt`` and ``log`` are
         domain-guarded (SymbolicRegression.jl ``safe_sqrt``/``safe_log``): outside
-        their domain they yield NaN, which rejects the candidate rather than
-        substituting a finite value (docs/69, docs/77).
+        their domain they yield NaN, which makes the candidate's loss infinite rather
+        than substituting a finite value (docs/69, docs/77); a candidate with an
+        infinite loss is never reported.
     binary_ops : sequence of str, default ("add","sub","mul")
         Allowed binary operators. Recognised: add, sub, mul, div, pow. ``pow`` is
         domain-guarded the same way (``safe_pow``): where x**y is undefined it
-        yields NaN and the candidate is rejected.
+        yields NaN and the candidate's loss is infinite.
     max_depth : int, default 30
         Maximum tree depth (PySR ``maxdepth``).
     max_nodes : int, default 30

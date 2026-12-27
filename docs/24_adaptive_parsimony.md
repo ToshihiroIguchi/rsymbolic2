@@ -32,11 +32,12 @@ PySR has a **two-layer** design, and rsymbolic2 now mirrors it:
    adjusted = base * exp(adaptive_parsimony_scaling * normalized_freq[complexity])
    ```
 
-   `normalized_freq` is a per-island running histogram over complexity
-   (`RunningSearchStatistics` in `evolutionary_search.cpp`): every evaluated child
-   increments `frequencies[complexity]`; `normalized = frequencies / sum`; bins
-   start at 1.0; a sliding window (`parsimony_window`, default 100000) scales the
-   bins down once their sum exceeds it. This penalises **over-represented**
+   `normalized_freq` is a running histogram over complexity
+   (`RunningSearchStatistics`, `running_search_statistics.hpp`): at the end of each epoch
+   every population member increments `frequencies[complexity]`;
+   `normalized = frequencies / sum`; bins start at 1.0; a sliding window
+   (`parsimony_window`, default 100000) reduces the bins once their sum exceeds it
+   (revised, `docs/93`). This penalises **over-represented**
    complexities rather than **large** ones — so when the population piles up at one
    size, that size is pushed back. It is a self-balancing diversity pressure that
    keeps the population spread across complexities, which is exactly what lets the
@@ -76,16 +77,18 @@ value.
 
 ## Design choices (implementation)
 
-- **Per island, share-nothing.** One `RunningSearchStatistics` per `Island`, so
-  `n_populations=1` stays fully deterministic and parallel islands need no
-  synchronisation. Updates consume **no RNG**, so fixed-seed reproducibility holds
-  (verified by tests).
+- **One histogram per run** (revised, `docs/93`). The original design kept one
+  `RunningSearchStatistics` per island; SR.jl keeps one per output, shared by all
+  populations, and so does rsymbolic2 now. It is read-only during the parallel region and
+  updated at the serial point after each epoch, so results do not depend on the thread
+  count. Updates consume **no RNG**.
 - **Backward compatible.** `scaling <= 0` returns exactly the previous
   `base_cost`, byte-for-byte. Default is `0` (off) until/unless flipped with
   evidence.
-- **Normalize cadence.** The normalized snapshot is refreshed once per generation
-  (cheap, O(max_nodes)); raw counts accumulate continuously. Matches SR.jl's
-  per-cycle cadence.
+- **Normalize cadence** (revised, `docs/93`). The counts are taken and the normalized
+  snapshot refreshed once per epoch (one PySR iteration). The earlier text here claimed a
+  once-per-generation refresh "matches SR.jl's per-cycle cadence"; that was false — SR.jl
+  normalizes once per iteration and counts population members, not evaluated children.
 - **Migration uses `base_cost`** (no frequency factor): migration transfers
   quality between islands and must not depend on one island's histogram.
 - **Overflow guard (revised, docs/29 C2).** The original design clamped the exponent to
@@ -94,10 +97,9 @@ value.
   scaling of 1040 a size holding only ~4.8 % of the mass already exceeds exp(50), so the clamp
   tied every such size and flattened the very ordering the penalty exists to create. Only a
   double-overflow guard remains (exponent capped at 700; exp overflows at ~709.78).
-- **Window deviation.** `move_window` scales all bins down proportionally; SR.jl
-  subtracts from the largest bins. The proportional form is simpler and keeps
-  every bin strictly positive. Over the runs measured here the window is never hit
-  (sum « 100000), so the two are equivalent in practice.
+- **Window** (revised, `docs/93`). `move_window` is a port of SR.jl `move_window!`: the
+  excess over the window is subtracted evenly from the bins above 1, none going below 1.
+  The earlier proportional scaling is gone.
 
 ## Sweep (single-island for clean attribution; bounded timeouts)
 

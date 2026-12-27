@@ -60,7 +60,9 @@ fresh HOF rebuild); this can exceed `maxsize` by up to 4 nodes at reporting time
 option is incompatible with `X_units`/`y_units` (the wrappers reject the combination).
 Because the reported expression is a `%.6g` string round-trip of the materialised
 tree, a predict-reconstructed loss matches the stored C++ loss only to ~6 significant
-figures (the stored C++ loss is itself exact and self-consistent). With scaling every
+figures (the stored C++ loss is itself exact and self-consistent). Since `docs/94`,
+`predict()` evaluates the full-precision form and this gap is closed; it remains for
+tools that re-parse the printed string themselves. With scaling every
 constant tree ties at the weighted SST, so the complexity-1 bucket is first-seen-wins
 (deterministic, harmless).
 
@@ -161,7 +163,8 @@ magnitude and is scored EVAL_MISMATCH rather than verified TRUE. This is the exp
 consequence of §1a: the reported string is the `%.6g` round-trip of the materialised
 `a·f + b` tree, so re-evaluation reproduces the stored (exact) C++ loss only to ~6
 significant figures. It caps the *verifiable* p_true of some affine-materialised
-recoveries; it does not indicate a wrong structure. All three affected
+recoveries; it does not indicate a wrong structure. (The measurement predates
+`docs/94`, which added `expression_exact`.) All three affected
 structural-majority problems still clear p_true ≥ 0.6, so criterion 3 is unaffected.
 
 ## 4. Overall run health

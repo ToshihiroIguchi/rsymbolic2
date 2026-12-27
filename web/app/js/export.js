@@ -116,7 +116,8 @@ export function rCall(cfg, sampling = null, extras = null) {
   ].join("\n");
 }
 
-// CSV of the Pareto front. `expression` is the evaluatable round-trip string;
+// CSV of the Pareto front. `expression` is the evaluatable round-trip string (constants to
+// 6 digits; the page itself predicts from the full-precision form, docs/94);
 // `expression_simplified` is the display-only companion (docs/52), and
 // `complexity_simplified` is its node count — it can be smaller than `complexity`, which
 // counts the raw searched tree. `sympy` is the same expression in Python syntax (docs/70,

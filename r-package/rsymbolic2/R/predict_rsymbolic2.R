@@ -11,6 +11,14 @@
 #' \code{newdata} it returns the fitted values, as \code{predict()} does for
 #' every other R model object.
 #'
+#' The expression strings a fit reports print their constants to six significant
+#' digits. Predictions are not made from those rounded numbers: the default, and any
+#' string equal to a reported \code{expression} of this fit, are evaluated from the
+#' full-precision form of the same model (\code{object$recommended_exact},
+#' \code{object$expression_exact}, \code{object$pareto_front$expression_exact}), so
+#' predictions on the training data reproduce the reported \code{loss}. A string you
+#' wrote or edited yourself is evaluated exactly as written.
+#'
 #' The expression is evaluated using R's standard arithmetic operators and math
 #' functions.  These agree with the guarded operators used during training on the
 #' ordinary out-of-domain cases: \code{sqrt} of a negative number and \code{x ^ y}
@@ -43,7 +51,8 @@
 #'   uses \code{object$recommended} (the Pareto "best" accuracy/complexity
 #'   trade-off chosen by \code{model_selection}). Otherwise pass an expression
 #'   string, e.g. \code{object$expression} for the lowest-loss model or any row of
-#'   \code{object$pareto_front$expression} for a specific Pareto member. This
+#'   \code{object$pareto_front$expression} for a specific Pareto member (both are
+#'   evaluated at full precision; see Details). This
 #'   mirrors the Python interface's \code{predict(..., expression=)} and PySR's
 #'   \code{.predict()}, which evaluate the selected model by default.
 #' @param ... Ignored (present for S3 compatibility).
@@ -159,10 +168,7 @@ training_matrix <- function(object, what) {
 eval_on_matrix <- function(X, object, expression) {
     p <- ncol(X)
 
-    # NULL evaluates the recommended (Pareto "best") model, matching PySR / the
-    # Python interface; any other value is a literal expression string, so callers
-    # can evaluate the lowest-loss model or any other Pareto-front member.
-    expr <- if (is.null(expression)) object$recommended else expression
+    expr <- evaluation_expression(object, expression)
 
     # Variable names in the expression string are 0-based (x0, x1, x2, ...),
     # matching the C++ to_string() renderer which uses node.index (0-based).
@@ -183,7 +189,7 @@ eval_on_matrix <- function(X, object, expression) {
     env$square <- function(x) x * x
     env$inv    <- function(x) 1 / x
     env$erf    <- function(x) 2 * stats::pnorm(x * sqrt(2)) - 1
-    # The core renders constants with "%.6g", which emits the bare tokens `inf` and
+    # The core's printf rendering of constants emits the bare tokens `inf` and
     # `nan` for a non-finite one. R's parser reads those as names, not numbers, so they
     # need binding here -- the package's tree renderer (tree_plot.R) and the Python
     # package already recognise them.
@@ -200,6 +206,31 @@ eval_on_matrix <- function(X, object, expression) {
         stop(sprintf("the expression evaluated to %d value(s) for %d row(s) of newdata.",
                      length(out), nrow(X)))
     out
+}
+
+# The string to evaluate for a requested `expression`. The one place this is decided, so
+# every evaluating method agrees (docs/94).
+#
+# The displayed strings carry "%.6g" constants; the `*_exact` fields are the same trees at
+# "%.17g". NULL means the recommended (Pareto "best") model, matching PySR and the Python
+# interface. A string equal to a displayed `expression` of this fit stands for that model,
+# so its exact form is evaluated (the lowest-loss one if several models print alike). Any
+# other string is evaluated as written. Objects saved by a version without the exact fields
+# fall back to the displayed string.
+evaluation_expression <- function(object, expression) {
+    if (is.null(expression)) {
+        exact <- object[["recommended_exact"]]
+        return(if (is.null(exact)) object$recommended else exact)
+    }
+    front <- object$pareto_front
+    exact <- front[["expression_exact"]]
+    if (is.null(exact)) return(expression)
+    shown <- c(front$expression, object$expression)
+    exact <- c(exact, object[["expression_exact"]])
+    loss  <- c(front$loss, object$loss)
+    hit <- which(shown %in% expression)
+    if (length(hit) == 0L) return(expression)
+    exact[hit[which.min(loss[hit])]]
 }
 
 # Turn user-supplied `newdata` into the numeric design matrix a fitted expression

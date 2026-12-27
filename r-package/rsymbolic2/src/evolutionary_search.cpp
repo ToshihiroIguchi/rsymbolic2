@@ -168,88 +168,10 @@ decltype(auto) rsym_timed(double& acc, std::uint64_t& cnt, F&& f) {
 #  define RSYM_PROF_END(acc, cnt)
 #endif
 
-// Per-island running histogram of complexity (node count), for PySR-style
-// frequency-based adaptive parsimony. frequencies[c] counts how often a candidate
-// of complexity c has been evaluated (every bin starts at 1.0 so none is ever
-// zero); normalized[c] = frequencies[c] / sum. Tournament selection multiplies a
-// member's base cost by exp(scaling * normalized[complexity]), penalising
-// over-represented sizes. Kept per island (share-nothing) so n_populations=1 stays
-// fully deterministic. See docs/24.
-struct RunningSearchStatistics {
-    std::vector<double> frequencies;   // index 0 unused; bins [1, maxsize] are tracked
-    std::vector<double> normalized;
-    double              sum         = 0.0;
-    int                 maxsize     = 1;
-    int                 window_size = 100000;
-
-    // SR.jl sizes the histogram exactly by `maxsize` (= max_nodes): one bin per
-    // complexity 1..maxsize, each initialised to 1.0, so the uniform baseline is
-    // 1/maxsize and the sum-to-1 normalisation matches AdaptiveParsimony.jl. This is
-    // what makes PySR's adaptive_parsimony_scaling = 1040 transfer exactly (docs/28
-    // §B1) — the earlier max_nodes+2 sizing diluted the normalisation. Bin 0 is kept
-    // only for 1-based indexing and stays 0.0. Complexities outside [1, maxsize] are
-    // not tracked and incur no frequency penalty, exactly as SR.jl guards them.
-    void init(int max_nodes, int window) {
-        maxsize = std::max(1, max_nodes);
-        frequencies.assign(static_cast<std::size_t>(maxsize) + 1, 1.0);
-        frequencies[0] = 0.0;
-        normalized.assign(frequencies.size(), 0.0);
-        sum = static_cast<double>(maxsize);
-        const double inv = 1.0 / sum;
-        for (int c = 1; c <= maxsize; ++c)
-            normalized[static_cast<std::size_t>(c)] = inv;
-        window_size = std::max(1, window);
-    }
-
-    bool in_range(int complexity) const {
-        return complexity >= 1 && complexity <= maxsize;
-    }
-
-    void update(int complexity) {
-        if (!in_range(complexity)) return;  // SR.jl tracks only complexities in [1, maxsize]
-        frequencies[static_cast<std::size_t>(complexity)] += 1.0;
-        sum += 1.0;
-        if (sum > static_cast<double>(window_size)) move_window();
-    }
-
-    // Sliding window: scale every bin down proportionally so the histogram tracks
-    // recent search behaviour rather than the whole run. SR.jl instead subtracts
-    // from the largest bins; the proportional form is simpler and keeps every bin
-    // strictly positive (docs/24). Bin 0 stays 0.0 under scaling.
-    void move_window() {
-        const double factor = static_cast<double>(window_size) / sum;
-        double s = 0.0;
-        for (double& f : frequencies) { f *= factor; s += f; }
-        sum = s;
-    }
-
-    void normalize() {
-        if (sum <= 0.0) return;
-        const double inv = 1.0 / sum;
-        for (std::size_t i = 0; i < frequencies.size(); ++i)
-            normalized[i] = frequencies[i] * inv;
-    }
-
-    // Normalised frequency of `complexity`; 0 outside [1, maxsize] so no penalty applies
-    // there, exactly as SR.jl's _best_of_sample guards the lookup (docs/28 §B1).
-    double freq_at(int complexity) const {
-        if (!in_range(complexity)) return 0.0;
-        return normalized[static_cast<std::size_t>(complexity)];
-    }
-
-    // Frequency used by the use_frequency mutation-acceptance test (SR.jl next_generation):
-    // the normalized frequency in range, else 1e-6 (NOT 0) so an out-of-range complexity
-    // never makes the old/new ratio divide by zero. Bins are initialised to 1.0, so the
-    // in-range value is always strictly positive after normalize().
-    double freq_for_accept(int complexity) const {
-        if (!in_range(complexity)) return 1e-6;
-        const double f = normalized[static_cast<std::size_t>(complexity)];
-        return f > 0.0 ? f : 1e-6;
-    }
-};
+using detail::RunningSearchStatistics;
 
 // Per-island state. Each island is fully self-contained: its own population,
-// hall of fame, RNG, optimizer instance, and complexity statistics. No state is
+// hall of fame, RNG and optimizer instance. No mutable state is
 // shared across islands during parallel evolution, so no synchronisation is
 // needed inside the loop.
 struct Island {
@@ -270,7 +192,8 @@ struct Island {
     // its own salt so each island's batches are deterministic and thread-count independent.
     std::mt19937_64                     batch_rng;
     std::unique_ptr<ConstantOptimizer>  optimizer;
-    RunningSearchStatistics             stats;
+    // Reused index buffer for tournament sampling (detail::sample_without_replacement).
+    std::vector<std::size_t>            tournament_idx;
     // Monotonic age counter for regularized-evolution replacement. Initial members take
     // 0..population_size-1; every accepted child takes the next value, so the smallest
     // birth is always the oldest surviving member. Per island (share-nothing).
@@ -649,8 +572,10 @@ std::shared_ptr<const Dataset> make_batch(const Dataset& full, std::size_t batch
 // Base selection cost: loss/y_norm + parsimony*complexity.
 // When parsimony=0 this collapses to raw loss, preserving pre-B2 behaviour. Used
 // by migration and as the base for the frequency-adjusted tournament cost.
+// An infinite loss (a candidate that is invalid on some data point) stays infinite here,
+// never Inf/Inf = NaN, so every sort over costs keeps a strict weak ordering.
 inline double base_cost(const PopMember& m, double parsimony, double y_norm) {
-    if (parsimony <= 0.0) return m.loss;
+    if (parsimony <= 0.0 || std::isinf(m.loss)) return m.loss;
     return m.loss / y_norm + parsimony * static_cast<double>(m.complexity);
 }
 
@@ -670,16 +595,42 @@ inline double base_cost(const PopMember& m, double parsimony, double y_norm) {
 // See docs/24, docs/28 B1.
 inline double adjusted_cost(const PopMember& m, double parsimony, double y_norm,
                             const RunningSearchStatistics& stats, double scaling) {
-    if (scaling <= 0.0) return base_cost(m, parsimony, y_norm);
+    if (scaling <= 0.0 || std::isinf(m.loss)) return base_cost(m, parsimony, y_norm);
     const double base =
         m.loss / y_norm + parsimony * static_cast<double>(m.complexity);
     return base * detail::adaptive_parsimony_factor(scaling, stats.freq_at(m.complexity));
 }
 
+// detail::fit_constants on the island's scratch, charging its evaluation counters. Returns
+// the loss (kInf when there is no usable fit).
 double fit(Tree& tree, const std::shared_ptr<const Dataset>& data,
            const ConstantOptimizer& optimizer,
            const StopRequested& stop_requested,
-           Island& isl) {
+           Island& isl, bool& improved) {
+    const detail::FitResult r = detail::fit_constants(
+        tree, data, optimizer, stop_requested, *isl.lm_scratch, isl.sse_pool, isl.sse_stk);
+    // Evaluation accounting (also the max_evals budget unit, PySR). Jacobian builds are
+    // reported only, never charged to eval_count.
+    isl.eval_count       += r.resid_evals + r.forward_evals;
+    isl.n_lm_resid_evals += r.resid_evals;
+    isl.n_forward_evals  += r.forward_evals;
+    isl.n_lm_jac_evals   += r.jac_evals;
+    improved = r.improved;
+    return r.loss;
+}
+
+std::size_t sample_index(std::size_t size, std::mt19937_64& rng) {
+    return std::uniform_int_distribution<std::size_t>(0, size - 1)(rng);
+}
+
+}  // namespace
+
+namespace detail {
+
+FitResult fit_constants(Tree& tree, const std::shared_ptr<const Dataset>& data,
+                        const ConstantOptimizer& optimizer,
+                        const StopRequested& stop_requested, OptimizerScratch& scratch,
+                        std::vector<double>& pool, std::vector<double*>& stk) {
     const std::vector<double> init = initial_constants(tree);
     // Pass stop_requested through so the residual/Jacobian closures can poll it
     // mid-evaluation and signal an abort via problem.aborted (docs/22 Phase 1).
@@ -688,38 +639,60 @@ double fit(Tree& tree, const std::shared_ptr<const Dataset>& data,
     OptimizationProblem problem = make_least_squares_problem(tree, data, init,
                                                              stop_requested);
     const OptimizationResult result =
-        optimizer.optimize(problem, stop_requested, *isl.lm_scratch);
-    // Evaluation accounting (also the max_evals budget unit, PySR): charge the
-    // optimiser's reported residual evaluations (at least 1 even on failure — work was
-    // still done). Jacobian builds are reported only, never charged to eval_count.
-    const std::uint64_t resid_evals =
-        result.evaluations > 0 ? static_cast<std::uint64_t>(result.evaluations) : 1;
-    isl.eval_count       += resid_evals;
-    isl.n_lm_resid_evals += resid_evals;
-    isl.n_lm_jac_evals   += static_cast<std::uint64_t>(result.jacobian_evaluations);
-    if (!result.success || !std::isfinite(result.loss)) return kInf;
-    if (!result.constants.empty()) set_constants(tree, result.constants);
-    return result.loss;
+        optimizer.optimize(problem, stop_requested, scratch);
+    // Charge the optimiser's reported residual evaluations (at least 1 even on failure —
+    // work was still done).
+    FitResult out{kInf, false,
+                  result.evaluations > 0 ? static_cast<std::uint64_t>(result.evaluations)
+                                         : 1,
+                  static_cast<std::uint64_t>(result.jacobian_evaluations), 0};
+    if (!result.success || !std::isfinite(result.loss)) return out;
+
+    const bool changed = !result.constants.empty() && result.constants != init;
+    Tree fitted = tree;
+    if (changed) set_constants(fitted, result.constants);
+    double loss = result.loss;
+    // The optimiser replaces a non-finite residual by kLargeResidualSentinel, so a tree
+    // that is invalid on some point comes back with a FINITE loss of at least the
+    // sentinel squared. Any loss that large is therefore re-measured by a real forward
+    // pass, so that a fabricated value never reaches the population or the hall of fame.
+    if (loss >= kLargeResidualSentinel * kLargeResidualSentinel) {
+        loss = sse_current(fitted, *data, pool, stk);
+        out.forward_evals = 1;
+        if (!std::isfinite(loss)) return out;
+    }
+    if (changed) tree = std::move(fitted);
+    out.loss     = loss;
+    out.improved = changed;
+    return out;
 }
 
-std::size_t sample_index(std::size_t size, std::mt19937_64& rng) {
-    return std::uniform_int_distribution<std::size_t>(0, size - 1)(rng);
+void sample_without_replacement(std::size_t n, std::size_t k, std::mt19937_64& rng,
+                                std::vector<std::size_t>& out) {
+    out.resize(n);
+    std::iota(out.begin(), out.end(), std::size_t{0});
+    const std::size_t take = std::min(k, n);
+    for (std::size_t i = 0; i < take; ++i)
+        std::swap(out[i], out[i + sample_index(n - i, rng)]);
+    out.resize(take);
 }
 
-// Parent selection. With p >= 1 this is a deterministic best-of-k tournament (the
-// original behaviour, fewest RNG draws). With 0 < p < 1 it is PySR's probabilistic
-// tournament (`tournament_selection_p`): sample k members, rank them by cost, and
-// pick the rank-r best with probability p*(1-p)^r (normalised over the k ranks), so a
-// slightly-worse parent is occasionally chosen — a diversity pressure PySR relies on.
+// Parent selection. With p >= 1 this is a deterministic best-of-k tournament. With
+// 0 < p < 1 it is PySR's probabilistic tournament (`tournament_selection_p`): sample k
+// distinct members, rank them by cost, and pick the rank-r best with probability
+// p*(1-p)^r (normalised over the k ranks), so a slightly-worse parent is occasionally
+// chosen — a diversity pressure PySR relies on.
 std::size_t tournament_best(const std::vector<PopMember>& pop, std::size_t k,
                             std::mt19937_64& rng, double parsimony, double y_norm,
                             const RunningSearchStatistics& stats, double scaling,
-                            double p) {
+                            double p, std::vector<std::size_t>& scratch) {
+    sample_without_replacement(pop.size(), k, rng, scratch);
+    k = scratch.size();
     if (p >= 1.0) {
-        std::size_t best = sample_index(pop.size(), rng);
+        std::size_t best = scratch[0];
         double best_cost = adjusted_cost(pop[best], parsimony, y_norm, stats, scaling);
         for (std::size_t i = 1; i < k; ++i) {
-            const std::size_t cand = sample_index(pop.size(), rng);
+            const std::size_t cand = scratch[i];
             const double c = adjusted_cost(pop[cand], parsimony, y_norm, stats, scaling);
             if (c < best_cost) { best = cand; best_cost = c; }
         }
@@ -729,7 +702,7 @@ std::size_t tournament_best(const std::vector<PopMember>& pop, std::size_t k,
     struct Cand { std::size_t idx; double cost; };
     std::vector<Cand> cand(k);
     for (std::size_t i = 0; i < k; ++i) {
-        const std::size_t idx = sample_index(pop.size(), rng);
+        const std::size_t idx = scratch[i];
         cand[i] = {idx, adjusted_cost(pop[idx], parsimony, y_norm, stats, scaling)};
     }
     std::sort(cand.begin(), cand.end(),
@@ -748,6 +721,10 @@ std::size_t tournament_best(const std::vector<PopMember>& pop, std::size_t k,
     }
     return cand[rank].idx;
 }
+
+}  // namespace detail
+
+namespace {
 
 // Index of the oldest population member (smallest birth stamp), the regularized-evolution
 // replacement target (SR.jl reg_evol_cycle::argmin_fast over member.birth). Linear scan;
@@ -789,7 +766,6 @@ void initialize_island(Island& isl,
                        const DimAnalysis& da) {
     isl.population.clear();
     isl.population.reserve(opts.population_size);
-    isl.stats.init(opts.space.max_nodes, opts.parsimony_window);
     for (std::size_t i = 0; i < opts.population_size; ++i) {
         // Empty-population guard: always create at least one member. The downstream
         // tournament selection calls sample_index(pop.size(), ...) which computes
@@ -823,7 +799,6 @@ void initialize_island(Island& isl,
         m.complexity = static_cast<int>(m.tree.size());
         m.birth = isl.next_birth++;  // initial members age 0..population_size-1
         isl.hof.update(m);
-        isl.stats.update(m.complexity);
         isl.population.push_back(std::move(m));
     }
 }
@@ -897,14 +872,15 @@ bool evolve_island(Island& isl,
                    std::size_t island_eval_budget,
                    int cur_maxsize,
                    HallOfFame& hof_target,
-                   const DimAnalysis& da) {
+                   const DimAnalysis& da,
+                   const RunningSearchStatistics& stats) {
     const std::size_t tournament =
         opts.tournament_size == 0 ? 1 : opts.tournament_size;
     // PySR warmup_maxsize_by: the mutation/crossover size cap for this epoch is the warmed-up
     // cur_maxsize, not opts.space.max_nodes. A local SearchSpace carries it into mutate() (its
     // room/can_add/can_insert filter == SR.jl condition_mutation_weights! size zeroing) and the
     // randomize mutation (gen_random_tree over 1..cur_maxsize); the crossover size check takes
-    // cur_maxsize directly. The frequency histogram (isl.stats) and the initial population are
+    // cur_maxsize directly. The frequency histogram (stats) and the initial population are
     // sized by the full max_nodes elsewhere and are deliberately left untouched (docs/42). At
     // the default warmup_maxsize_by=0 the caller passes cur_maxsize == max_nodes, so cur_space
     // equals opts.space and the path is byte-for-byte the pre-warmup behaviour.
@@ -932,27 +908,26 @@ bool evolve_island(Island& isl,
     };
 
     // Evaluate a freshly built child with its INHERITED constants (single forward pass, no
-    // LM — SR.jl crossover_generation uses eval_cost only) and, if finite, insert it by
-    // regularized-evolution replacement of the current oldest member. A non-finite loss is
-    // SR.jl's NaN-cost rejection: the child is discarded (rsymbolic2 keeps no NaN-loss members
-    // in the population). Used for the two crossover children: the second call sees the first
-    // child as the newest member, so the two replacements land on the two oldest members
-    // (SR.jl reg_evol_cycle's oldest1/oldest2). No use_frequency test — the crossover path has
-    // none in SR.jl (next_generation applies it only to mutations).
+    // LM — SR.jl crossover_generation uses eval_cost only) and insert it by
+    // regularized-evolution replacement of the current oldest member. A child that is invalid
+    // on some data point has loss +Inf and is inserted like any other (SR.jl inserts both
+    // crossover children); only a NaN loss is discarded. Used for the two crossover
+    // children: the second call sees the first child as the newest member, so the two
+    // replacements land on the two oldest members (SR.jl reg_evol_cycle's oldest1/oldest2).
+    // No use_frequency test — the crossover path has none in SR.jl (next_generation applies
+    // it only to mutations).
     auto insert_evaluated_child = [&](Tree&& t) {
         const double raw_loss =
             RSYM_TIMED(isl.prof.evolve_sse_sec, isl.prof.evolve_sse_n,
                        score_sse(isl, t, *data));
-        if (!std::isfinite(raw_loss)) return;
+        if (std::isnan(raw_loss)) return;
         const double loss = add_dim_penalty(raw_loss, t, da);  // no-op when units off
         PopMember child{std::move(t), loss, 0};
         child.complexity = static_cast<int>(child.tree.size());
-        const int child_complexity = child.complexity;
         child.birth = isl.next_birth++;
         RSYM_TIMED(isl.prof.hof_sec, isl.prof.hof_n, hof_target.update(child));
         const std::size_t oldest = oldest_index(isl.population);
         isl.population[oldest] = std::move(child);
-        isl.stats.update(child_complexity);
     };
 
     for (std::size_t gen = 0; gen < n_gens; ++gen) {
@@ -966,12 +941,6 @@ bool evolve_island(Island& isl,
         if (enforce_budget && isl.eval_count >= island_eval_budget)
             return false;
 
-        // Refresh the normalized frequency snapshot once per generation (cheap,
-        // O(max_nodes)). Both the tournament-cost penalty (scaling) and the use_frequency
-        // acceptance test read this snapshot; the raw counts keep accumulating and are
-        // re-normalized next generation (matches SR.jl's per-cycle cadence; deterministic).
-        if (scaling > 0.0 || opts.use_frequency) isl.stats.normalize();
-
         for (std::size_t step = 0; step < opts.population_size; ++step) {
             // Coarse step-boundary check: catches overshoot between fit() calls.
             // The finer check inside fit() -> optimizer catches overshoot within a
@@ -982,8 +951,9 @@ bool evolve_island(Island& isl,
 
             const std::size_t parent = RSYM_TIMED(
                 isl.prof.tournament_sec, isl.prof.tournament_n,
-                tournament_best(isl.population, tournament, isl.rng,
-                                parsimony, y_norm, isl.stats, scaling, tsel_p));
+                detail::tournament_best(isl.population, tournament, isl.rng, parsimony,
+                                        y_norm, stats, scaling, tsel_p,
+                                        isl.tournament_idx));
             const int parent_complexity = isl.population[parent].complexity;
             Tree child_tree;
             CrossoverChildren pair;
@@ -996,10 +966,9 @@ bool evolve_island(Island& isl,
             if (opts.crossover_probability > 0.0 &&
                 unit(isl.rng) < opts.crossover_probability) {
                 is_crossover = true;
-                const std::size_t parent2 = tournament_best(isl.population,
-                                                            tournament, isl.rng,
-                                                            parsimony, y_norm,
-                                                            isl.stats, scaling, tsel_p);
+                const std::size_t parent2 = detail::tournament_best(
+                    isl.population, tournament, isl.rng, parsimony, y_norm, stats,
+                    scaling, tsel_p, isl.tournament_idx);
                 pair = subtree_crossover_pair(
                     isl.population[parent].tree,
                     isl.population[parent2].tree,
@@ -1043,9 +1012,10 @@ bool evolve_island(Island& isl,
             const double raw_loss =
                 RSYM_TIMED(isl.prof.evolve_sse_sec, isl.prof.evolve_sse_n,
                            score_sse(isl, child_tree, *data));
-            // A non-finite loss is SR.jl's NaN-cost rejection: discard the child (no
-            // replacement, no archive update), faithful to next_generation.
-            if (!std::isfinite(raw_loss))
+            // SR.jl next_generation rejects only isnan(after_cost): a child that is invalid
+            // on some data point has loss +Inf and goes on to the frequency test below
+            // like any other.
+            if (std::isnan(raw_loss))
                 continue;
             const double loss = add_dim_penalty(raw_loss, child_tree, da);  // no-op when off
             // No per-child simplify: SR.jl's s_r_cycle evolves raw trees and simplifies
@@ -1063,8 +1033,8 @@ bool evolve_island(Island& isl,
             // the frequency factor applies.
             if (opts.use_frequency) {
                 const double prob_change =
-                    isl.stats.freq_for_accept(parent_complexity) /
-                    isl.stats.freq_for_accept(child.complexity);
+                    stats.freq_for_accept(parent_complexity) /
+                    stats.freq_for_accept(child.complexity);
                 if (prob_change < unit(isl.rng))
                     continue;  // rejected: parent survives, oldest not replaced
             }
@@ -1075,17 +1045,10 @@ bool evolve_island(Island& isl,
             // churning and preserves diversity. The hall of fame independently retains the
             // best member per complexity, so no quality is lost by an unconditional
             // overwrite (CLAUDE.md Correctness; cf. migration's same rationale).
-            const int child_complexity = child.complexity;  // child is moved below
             child.birth = isl.next_birth++;
             RSYM_TIMED(isl.prof.hof_sec, isl.prof.hof_n, hof_target.update(child));
             const std::size_t oldest = oldest_index(isl.population);
             isl.population[oldest] = std::move(child);
-
-            // Record the accepted child's complexity in the running histogram. Updating
-            // after the acceptance keeps every comparison in this generation consistent
-            // with the start-of-generation normalized snapshot; the new count only affects
-            // subsequent generations. No RNG is consumed, so determinism is preserved.
-            isl.stats.update(child_complexity);
         }
     }
     return false;
@@ -1104,9 +1067,11 @@ bool evolve_island(Island& isl,
 // reassociates constants, so the loss can shift by a floating-point rounding step; we
 // recompute it (SR.jl recomputes via finalize_costs). When a member is optimised, fit()
 // returns the optimised loss and writes the tuned constants back; otherwise we evaluate the
-// simplified tree's SSE with its inherited constants. Members whose simplify/optimise step
-// produced a non-finite loss are left unchanged. Every resulting member is offered to the
-// hall of fame. Deadline-guarded via `stop` (LM polls it mid-evaluation).
+// simplified tree's SSE with its inherited constants. A member whose loss is finite is never
+// replaced by a non-finite result; a member whose loss was already +Inf adopts the simplified
+// tree with loss +Inf. A member whose constants the optimiser improved is re-stamped as the
+// youngest (SR.jl _optimize_constants sets member.birth then). Every resulting member is
+// offered to the hall of fame. Deadline-guarded via `stop` (LM polls it mid-evaluation).
 // `data` is the dataset constants are optimised on (full data normally, an epoch batch under
 // batching) and `hof_target` receives each finalised member, or is nullptr under batching —
 // where the hall-of-fame merge is deferred to finalize_costs_and_merge so that only
@@ -1152,26 +1117,35 @@ void optimize_and_simplify_population(Island& isl,
             unit(isl.rng) < opts.optimize_probability && count_constants(s) > 0;
 
         double loss;
+        bool improved = false;  // the optimiser strictly improved the constants
         if (do_optimize) {
             Tree t = s;
             loss = RSYM_TIMED(isl.prof.reopt_sec, isl.prof.reopt_n,
-                              fit(t, data, *isl.optimizer, stop, isl));
-            if (!std::isfinite(loss)) continue;  // keep the pre-optimise member
+                              fit(t, data, *isl.optimizer, stop, isl, improved));
             // Opt-in linear_scaling: fit() minimises (and returns) the UNSCALED SSE —
             // the LM optimiser deliberately stays on raw residuals (v1). Scaled and
             // unscaled losses must never mix in the hall-of-fame/tournament ordering,
             // so re-score the optimised tree through the active (scaled) scorer: one
             // extra charged forward pass per optimised member. No-op branch when off.
-            if (opts.linear_scaling) {
+            if (std::isfinite(loss) && opts.linear_scaling)
                 loss = score_sse(isl, t, *data);
-                if (!std::isfinite(loss)) continue;  // keep the pre-optimise member
+            if (std::isfinite(loss)) {
+                m.tree = std::move(t);
+            } else {
+                if (std::isfinite(m.loss)) continue;  // keep the pre-optimise member
+                loss     = kInf;
+                improved = false;
+                m.tree   = std::move(s);
             }
-            m.tree = std::move(t);
         } else {
             loss = score_sse(isl, s, *data);
-            if (!std::isfinite(loss)) continue;  // keep the unsimplified member if it degraded
+            if (!std::isfinite(loss)) {
+                if (std::isfinite(m.loss)) continue;  // keep the unsimplified member
+                loss = kInf;
+            }
             m.tree = std::move(s);
         }
+        if (improved) m.birth = isl.next_birth++;
         // Recompute the dimensional penalty on the finalised (possibly simplified) tree:
         // simplify() can change structure and thus violation status (no-op when units off).
         m.loss = add_dim_penalty(loss, m.tree, da);
@@ -1186,8 +1160,8 @@ void optimize_and_simplify_population(Island& isl,
 // every one on the FULL dataset — a forward pass only, no re-optimisation, exactly as SR.jl's
 // eval_cost — and merge the full-data members into the island's hall of fame. This is the
 // single point where batched-epoch results reach the archive, guaranteeing the hall of fame,
-// early-stop test and final result are decided on the full data just as in PySR. Members
-// whose full-data loss is non-finite are skipped. The population's own member.loss is updated
+// early-stop test and final result are decided on the full data just as in PySR. A member
+// whose full-data loss is non-finite gets loss +Inf and is not merged. The population's own member.loss is updated
 // to the full-data value so the next epoch's tournament starts from full-data parent costs
 // (SR.jl: finalize_costs writes member.cost/loss back into the population).
 void finalize_costs_and_merge(Island& isl,
@@ -1198,9 +1172,12 @@ void finalize_costs_and_merge(Island& isl,
     // where the cache is inactive, so every call is a real full-data evaluation.
     for (PopMember& m : isl.population) {
         const double loss = score_sse(isl, m.tree, *full);
-        if (!std::isfinite(loss)) continue;
-        m.loss = add_dim_penalty(loss, m.tree, da);  // no-op when units off
         m.complexity = static_cast<int>(m.tree.size());
+        if (!std::isfinite(loss)) {
+            m.loss = kInf;  // never keep the stale batch loss; not archived
+            continue;
+        }
+        m.loss = add_dim_penalty(loss, m.tree, da);  // no-op when units off
         isl.hof.update(m);
     }
     for (PopMember bm : best_seen.members()) {
@@ -1406,22 +1383,30 @@ SearchResult run_evolution(FeatureColumns X,
     // that happens to be running on a worker can borrow that worker's set. This is what
     // makes the LM working set scale with the thread count instead of n_populations.
     //
-    // Sized by omp_get_max_threads(), which bounds omp_get_thread_num() for any
-    // non-nested region, so the index is always in range even though the two parallel
-    // regions below request a (smaller) capped team. Over-sizing is free: an unused entry
-    // is a handful of empty vectors and never allocates.
+    // Team size of both island-parallel regions below (initialisation and evolution),
+    // resolved ONCE so that the pool here and the two num_threads() clauses cannot
+    // disagree. It is min(n_islands, requested threads), where the request is
+    // options.n_threads or, when that is 0, omp_get_max_threads() (not
+    // omp_get_num_procs()): that honours OMP_NUM_THREADS / omp_set_num_threads, so a user
+    // (or a benchmark equalizing the compute budget against another tool) can cap the team
+    // via the standard env var. A positive options.n_threads may EXCEED
+    // omp_get_max_threads(), so the pool must be sized by the team itself, never by
+    // omp_get_max_threads(). The cap at the island count matters: surplus threads would
+    // only busy-wait at the implicit barrier and starve the island workers, which can
+    // make the deadline poll miss the timeout (docs/22). omp_get_thread_num() is always
+    // below the team size of its region, so the index is in range. An unused entry is a
+    // handful of empty vectors and never allocates.
     //
     // Deliberately NOT `thread_local`: per-thread storage is unreliable for libgomp
     // worker threads inside a loaded DLL on Windows/MinGW (two islands once shared one
     // buffer and corrupted the heap). An explicit pool indexed by omp_get_thread_num()
     // is the same "owner hands its scratch down" shape used for the SoA pools above.
-    std::vector<OptimizerScratch> lm_scratch(
 #ifdef _OPENMP
-        static_cast<std::size_t>(std::max(1, omp_get_max_threads()))
+    const int team_size = resolve_team_size(n, options.n_threads, omp_get_max_threads());
 #else
-        1
+    const int team_size = 1;
 #endif
-    );
+    std::vector<OptimizerScratch> lm_scratch(static_cast<std::size_t>(team_size));
     const auto worker_scratch = [&lm_scratch]() -> OptimizerScratch* {
 #ifdef _OPENMP
         return &lm_scratch[static_cast<std::size_t>(omp_get_thread_num())];
@@ -1431,8 +1416,7 @@ SearchResult run_evolution(FeatureColumns X,
     };
 
 #ifdef _OPENMP
-    const int init_threads = resolve_team_size(n, options.n_threads, omp_get_max_threads());
-#   pragma omp parallel for schedule(dynamic) num_threads(init_threads) if(n > 1)
+#   pragma omp parallel for schedule(dynamic) num_threads(team_size) if(n > 1)
 #endif
     for (std::int64_t i = 0; i < static_cast<std::int64_t>(n); ++i) {
         const std::size_t idx = static_cast<std::size_t>(i);
@@ -1468,6 +1452,14 @@ SearchResult run_evolution(FeatureColumns X,
         islands[idx].linear_scaling = options.linear_scaling;
         initialize_island(islands[idx], data, options, init_stop, dim_analysis);
     }
+
+    // Complexity statistics for frequency-based adaptive parsimony: ONE per run, shared by
+    // all islands (SR.jl keeps one RunningSearchStatistics per output). It is read-only
+    // inside the parallel region and updated only at the serial point after it, so results
+    // do not depend on the thread count. Initial populations are not counted, so the first
+    // epoch sees the uniform histogram, as in SR.jl.
+    detail::RunningSearchStatistics stats;
+    stats.init(options.space.max_nodes, options.parsimony_window);
 
     const std::size_t interval = std::max<std::size_t>(1, options.migration_interval);
     const double      y_norm    = compute_y_norm(data->y, options.weights);  // selection-cost denominator
@@ -1514,24 +1506,8 @@ SearchResult run_evolution(FeatureColumns X,
             options.space.max_nodes, fraction_elapsed, options.warmup_maxsize_by);
 
 #ifdef _OPENMP
-        // One worker thread per island, capped at the hardware. The default
-        // OpenMP team size is the core count; when that exceeds the number of
-        // islands the surplus threads have no loop iteration and busy-wait at the
-        // implicit barrier, starving the island workers. Under that starvation a
-        // single node evaluation's wall time can balloon to tens of seconds, so
-        // the deadline poll (which runs on the starved worker) cannot fire and the
-        // run grossly overshoots its timeout (docs/22). Islands are the only unit
-        // of parallelism here, so capping the team at n loses no useful concurrency.
-        // Team size = resolve_team_size(islands, options.n_threads, omp_get_max_threads()).
-        // options.n_threads == 0 (default) falls back to omp_get_max_threads() (not
-        // omp_get_num_procs()): it honours OMP_NUM_THREADS / omp_set_num_threads, so a user
-        // (or a benchmark equalizing the compute budget against another tool) can cap the team
-        // via the standard env var, and with the env unset it defaults to the core count — so
-        // the default behaviour is unchanged. A positive options.n_threads (the explicit
-        // R/Python n_threads argument) overrides that. Either way the team is capped at the
-        // island count (surplus threads only busy-wait — docs/22).
-        const int omp_threads = resolve_team_size(n, options.n_threads, omp_get_max_threads());
-#       pragma omp parallel for schedule(dynamic) num_threads(omp_threads) if(n > 1)
+        // Same team as the initialisation region (see team_size above).
+#       pragma omp parallel for schedule(dynamic) num_threads(team_size) if(n > 1)
 #endif
         for (std::int64_t i = 0; i < static_cast<std::int64_t>(n); ++i) {
             Island& isl = islands[static_cast<std::size_t>(i)];
@@ -1555,7 +1531,7 @@ SearchResult run_evolution(FeatureColumns X,
                 // behaviour.
                 evolve_island(isl, data, options, gens, t_start, has_deadline,
                               deadline_sec, cancel, y_norm, island_budget, cur_maxsize, isl.hof,
-                              dim_analysis);
+                              dim_analysis, stats);
                 optimize_and_simplify_population(isl, data, options, opt_stop,
                                                  island_budget, &isl.hof, dim_analysis);
             } else {
@@ -1570,13 +1546,22 @@ SearchResult run_evolution(FeatureColumns X,
                 HallOfFame best_seen;
                 evolve_island(isl, batch_reg, options, gens, t_start, has_deadline,
                               deadline_sec, cancel, y_norm, island_budget, cur_maxsize, best_seen,
-                              dim_analysis);
+                              dim_analysis, stats);
                 const auto batch_opt = make_batch(*data, options.batch_size, isl.batch_rng);
                 optimize_and_simplify_population(isl, batch_opt, options, opt_stop,
                                                  island_budget, nullptr, dim_analysis);
                 finalize_costs_and_merge(isl, data, best_seen, dim_analysis);
             }
         }
+
+        // SR.jl _main_search_loop!: count every member of every population as it stands
+        // after optimize_and_simplify and BEFORE migration, take the normalized snapshot
+        // the next iteration will use (_dispatch_s_r_cycle normalises its copy, so the
+        // snapshot is fixed for a whole iteration), then move the window.
+        for (const auto& isl : islands)
+            for (const PopMember& m : isl.population) stats.update(m.complexity);
+        stats.normalize();
+        stats.move_window();
 
         if (n > 1) {
             // PySR ring migration replaces poisson(population_size * fraction_replaced)
