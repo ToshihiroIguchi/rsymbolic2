@@ -455,7 +455,111 @@ void test_mutate_checked_depth_and_retries() {
     }
 }
 
+MutationWeights zero_weights() {
+    MutationWeights w{};
+    w.mutate_constant = w.mutate_operator = w.swap_operands = w.rotate_tree = 0.0;
+    w.add_node = w.insert_node = w.delete_node = 0.0;
+    w.do_nothing = w.simplify = w.randomize = 0.0;
+    return w;
+}
+
+// SR.jl condition_mutation_weights! (Mutate.jl:99-111) on a single leaf: simplify is off, and
+// mutate_constant keeps its full weight because the min(8, n)/8 scaling is not reached.
+// With an operator present the scaling applies.
+void test_leaf_mutation_weights() {
+    SearchSpace space;
+    space.binary_ops = {BinaryOp::Add};
+    space.num_features = 1;
+    space.max_nodes = 30;
+    space.max_depth = 30;
+    Tree leaf;
+    leaf.push_back(constant_node(0, 1.0));
+    Tree sum;  // x0 + c0: one constant, one operator
+    sum.push_back(variable_node(0));
+    sum.push_back(constant_node(0, 1.0));
+    sum.push_back(binary_node(BinaryOp::Add));
+
+    MutationWeights w = zero_weights();
+    w.mutate_constant = 1.0;
+    w.do_nothing = 1.0;
+    // Fraction of draws that pick mutate_constant (the other kind returns immediately).
+    const auto constant_fraction = [&](const Tree& parent, const MutationWeights& weights) {
+        std::mt19937_64 rng(5);
+        int n = 0;
+        for (int i = 0; i < 4000; ++i) {
+            Tree child;
+            bool immediate = false;
+            CHECK(mutate_checked(parent, child, space, rng, 0.5, weights, 0.0, 10, &immediate));
+            if (!immediate) ++n;
+        }
+        return n / 4000.0;
+    };
+    CHECK(std::fabs(constant_fraction(leaf, w) - 0.5) < 0.04);        // 1 : 1
+    CHECK(std::fabs(constant_fraction(sum, w) - 1.0 / 9.0) < 0.03);   // 1/8 : 1
+
+    w.do_nothing = 0.0;
+    w.simplify = 1.0;
+    CHECK(constant_fraction(leaf, w) == 1.0);  // simplify is never offered to a leaf
+    CHECK(std::fabs(constant_fraction(sum, w) - 1.0 / 9.0) < 0.03);
+}
+
+// SR.jl leaves the rotate_tree weight alone on a tree that cannot be rotated and accepts the
+// unchanged tree as a successful mutation (MutationFunctions.jl randomly_rotate_tree!).
+void test_rotate_without_valid_node_is_applied() {
+    SearchSpace space;
+    space.binary_ops = {BinaryOp::Add};
+    space.num_features = 1;
+    space.max_nodes = 30;
+    space.max_depth = 30;
+    const Tree leaf = {variable_node(0)};
+    const Tree flat = {variable_node(0), constant_node(0, 1.0), binary_node(BinaryOp::Add)};
+    MutationWeights w = zero_weights();
+    w.rotate_tree = 3.0;
+    w.do_nothing = 1.0;
+    for (const Tree& parent : {leaf, flat}) {
+        std::mt19937_64 rng(6);
+        int rotated = 0;
+        for (int i = 0; i < 4000; ++i) {
+            Tree child;
+            bool immediate = false;
+            CHECK(mutate_checked(parent, child, space, rng, 0.5, w, 0.0, 10, &immediate));
+            CHECK(nodes_equal(child, parent));
+            if (!immediate) ++rotated;
+        }
+        CHECK(std::fabs(rotated / 4000.0 - 0.75) < 0.03);
+    }
+}
+
+// SR.jl turns growth off only at complexity >= maxsize. One node below it, a binary-only
+// operator set keeps the add_node weight and the attempt fails (a skipped step).
+void test_growth_weight_one_below_cap() {
+    SearchSpace space;
+    space.binary_ops = {BinaryOp::Add};
+    space.num_features = 1;
+    space.max_depth = 30;
+    const Tree flat = {variable_node(0), constant_node(0, 1.0), binary_node(BinaryOp::Add)};
+    MutationWeights w = zero_weights();
+    w.add_node = 1.0;
+    w.do_nothing = 1.0;
+    const auto applied_fraction = [&](int max_nodes) {
+        space.max_nodes = max_nodes;
+        std::mt19937_64 rng(8);
+        int n = 0;
+        for (int i = 0; i < 4000; ++i) {
+            Tree child;
+            if (mutate_checked(flat, child, space, rng, 0.5, w, 0.0)) ++n;
+        }
+        return n / 4000.0;
+    };
+    CHECK(applied_fraction(3) == 1.0);                     // at the cap: only do_nothing
+    CHECK(std::fabs(applied_fraction(4) - 0.5) < 0.04);    // one below: growth always fails
+    CHECK(applied_fraction(5) == 1.0);                     // room for a binary operator
+}
+
 int main() {
+    test_rotate_without_valid_node_is_applied();
+    test_growth_weight_one_below_cap();
+    test_leaf_mutation_weights();
     test_rotate_deep_unary_chain();
     test_rotate_is_order_stable();
     test_swap_operands_semantics();

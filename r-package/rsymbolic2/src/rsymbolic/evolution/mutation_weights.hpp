@@ -9,8 +9,8 @@ namespace rsymbolic {
 
 // Relative weights for the weighted mutation menu, mirroring PySR /
 // SymbolicRegression.jl's `MutationWeights`. When mutate() draws a mutation it
-// considers only the kinds that are *feasible* for the current tree (e.g. rotate
-// needs a binary node with a binary child) and samples among them in proportion to
+// considers only the kinds that are *feasible* for the current tree (e.g. swap_operands
+// needs a binary node) and samples among them in proportion to
 // these weights. Weights are relative; they need not sum to one.
 //
 // Defaults are PySR's *installed* `__init__` weight_* defaults (pysr/sr.py 1.5.10),

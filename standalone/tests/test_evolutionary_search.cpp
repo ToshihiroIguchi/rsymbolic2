@@ -82,11 +82,12 @@ void test_recovers_linear() {
     // are the same function. There are two because std::uniform_int_distribution is
     // implementation-defined: MSVC's and libstdc++'s draw sequences differ, and the single
     // string that used to satisfy both did so only because both searches happened to end on
-    // the same tree.
+    // the same tree. Updated once more when do_nothing / simplify stopped consuming a
+    // frequency-test draw, and rotate_tree was offered to every tree (docs/95).
 #if defined(_MSC_VER)
-    CHECK(result.expression == "((x0 * 2.5) + 1.7)");
+    CHECK(result.expression == "((x0 * 1.5) + (x0 + 1.7))");
 #else
-    CHECK(result.expression == "((x0 - -1.7) + (x0 * 1.5))");
+    CHECK(result.expression == "((x0 * 2.5) + 1.7)");
 #endif
 }
 
@@ -269,6 +270,9 @@ void test_batching_recovers_line() {
     }
 
     SearchOptions options = line_options();
+    // The PySR default depth, as in test_weighted_search_recovers_line: inside the depth-3 box
+    // a single island finds the line only for some seeds (docs/95 §4).
+    options.space.max_depth = 30;
     options.generations = 80;
     options.batching   = true;
     options.batch_size = 16;  // far smaller than 400

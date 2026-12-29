@@ -65,7 +65,8 @@ bool insert_random_op(Tree& tree, const SearchSpace& space, std::mt19937_64& rng
 // or (degree==2 && right.degree>0), which INCLUDES unary nodes (via the leftmost/rightmost
 // fallback), so rotations involving unary operators are performed too. The node count is
 // preserved. This is a purely structural move and may change the expression's value (the
-// candidate is re-evaluated afterwards). Returns false if there is no valid rotation node.
+// candidate is re-evaluated afterwards). Returns false, leaving the tree unchanged, if there is
+// no valid rotation node; mutate() still counts that as an applied mutation, as SR.jl does.
 // Constants are re-indexed.
 bool rotate_tree(Tree& tree, std::mt19937_64& rng);
 
@@ -78,9 +79,10 @@ bool swap_operands(Tree& tree, std::mt19937_64& rng);
 void randomize_tree(Tree& tree, const SearchSpace& space, std::mt19937_64& rng);
 
 // Apply a single mutation, sampled from the kinds that are feasible for `tree` in
-// proportion to `weights` (see MutationWeights). do_nothing / simplify / randomize are
-// always feasible; the structural kinds depend on the tree's content and the size cap.
-// Returns true if a mutation was applied (the tree may be unchanged for do_nothing),
+// proportion to `weights` (see MutationWeights). do_nothing / randomize / rotate_tree are
+// always offered; the other kinds depend on the tree's content and the size cap.
+// Returns true if a mutation was applied (the tree may be unchanged for do_nothing, and for
+// rotate_tree when no node can be rotated),
 // false if the sampled kind turned out to be infeasible at apply time and produced no
 // change — the caller treats this as SR.jl's `skip_mutation_failures` no-op cycle. The
 // trailing arguments are defaulted so existing 4-argument callers keep PySR-default
@@ -99,9 +101,12 @@ bool mutate(Tree& tree, const SearchSpace& space, std::mt19937_64& rng,
 // bypass the check as in SR.jl. At the PySR default (max_depth == max_nodes == 30) every
 // feasibility-filtered mutation passes on attempt 1, consuming exactly the RNG that a bare
 // mutate() would.
+// `returned_immediately`, when given, is set to whether the sampled kind was do_nothing or
+// simplify: SR.jl gives such a child its parent's loss and accepts it without evaluating it
+// or applying the frequency test (Mutate.jl `return_immediately`), and the caller must too.
 bool mutate_checked(const Tree& parent, Tree& child, const SearchSpace& space,
                     std::mt19937_64& rng, double const_perturb_scale,
                     const MutationWeights& weights, double probability_negate_constant,
-                    int max_attempts = 10);
+                    int max_attempts = 10, bool* returned_immediately = nullptr);
 
 }  // namespace rsymbolic

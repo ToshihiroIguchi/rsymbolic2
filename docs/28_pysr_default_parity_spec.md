@@ -267,7 +267,7 @@ were absent or wrong (the mutation/parsimony settings were already matched; thes
 - **`use_frequency` acceptance test.** A mutated child is accepted with probability
   `old_freq/new_freq` over parent/child complexity frequencies (SR.jl `next_generation`),
   separate from the tournament-cost penalty (`SearchOptions.use_frequency`, default true).
-- **`condition_mutate_constant!`** weight scaling `min(8,n_const)/8` in `mutate()`.
+- **`condition_mutate_constant!`** weight scaling `min(8,n_const)/8` in `mutate()` (not for a single-leaf tree, `docs/95`).
 - **`skip_mutation_failures`**: a mutation that cannot apply (or yields a NaN loss;
   corrected from "non-finite", `docs/93`) is skipped as a no-op cycle, not replaced by a
   randomized tree.
