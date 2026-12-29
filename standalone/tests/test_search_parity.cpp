@@ -239,6 +239,40 @@ void test_invalid_candidates_report_real_losses() {
     check_front(run_evolution(X, y, batched), X, y);
 }
 
+// do_nothing and simplify take the parent's loss (SR.jl return_immediately): they cost no
+// evaluation, and what is reported is still the real loss of the reported tree.
+void test_immediate_mutations() {
+    std::vector<std::vector<double>> X;
+    std::vector<double> y;
+    make_signed_data(X, y);
+    SearchOptions o = signed_options(3);
+    o.crossover_probability = 0.0;
+    o.should_optimize_constants = false;
+    o.fraction_replaced = o.fraction_replaced_hof = 0.0;
+    o.mutation_weights.mutate_constant = o.mutation_weights.mutate_operator = 0.0;
+    o.mutation_weights.swap_operands = o.mutation_weights.rotate_tree = 0.0;
+    o.mutation_weights.add_node = o.mutation_weights.insert_node = 0.0;
+    o.mutation_weights.delete_node = o.mutation_weights.randomize = 0.0;
+    o.mutation_weights.simplify = 0.0;
+    o.mutation_weights.do_nothing = 1.0;
+    const std::uint64_t members = o.n_populations * o.population_size;
+    const std::uint64_t steps = members * o.generations;
+    // One evaluation per initial member and per member of each epoch's population pass.
+    const std::uint64_t epochs = o.generations / o.migration_interval + 1;
+    CHECK(run_evolution(X, y, o).n_evals <= members * (1 + epochs));
+    CHECK(members * (1 + epochs) < steps / 10);
+
+    // simplify dominating an otherwise normal menu.
+    for (const std::uint64_t seed : {1u, 2u, 3u}) {
+        SearchOptions s = signed_options(seed);
+        s.mutation_weights.simplify = 5.0;
+        check_front(run_evolution(X, y, s), X, y);
+        s.batching = true;
+        s.batch_size = 8;
+        check_front(run_evolution(X, y, s), X, y);
+    }
+}
+
 // n_threads may exceed omp_get_max_threads(); the per-worker scratch must be sized by the
 // team actually started, and the result must not depend on the team size.
 void test_thread_count_independence() {
@@ -270,6 +304,7 @@ int main() {
     test_move_window();
     test_fit_constants();
     test_invalid_candidates_report_real_losses();
+    test_immediate_mutations();
     test_thread_count_independence();
 
     if (g_failures == 0) {

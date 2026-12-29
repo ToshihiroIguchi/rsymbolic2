@@ -42,6 +42,9 @@ rsymbolic::SearchOptions linear_opts(std::size_t n_pops) {
     const auto prob = rsymbolic::problem_linear();
     rsymbolic::SearchOptions opts;
     opts.space            = prob.space;
+    // The PySR default depth. Inside the problem's depth-3 box a single island finds the line
+    // only for some seeds (docs/95 §4), which is not what these gates are about.
+    opts.space.max_depth  = 30;
     opts.population_size  = 200;
     opts.generations      = 40;
     opts.tournament_size  = 4;

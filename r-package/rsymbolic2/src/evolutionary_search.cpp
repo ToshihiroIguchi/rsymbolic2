@@ -886,6 +886,9 @@ bool evolve_island(Island& isl,
     // equals opts.space and the path is byte-for-byte the pre-warmup behaviour.
     SearchSpace cur_space   = opts.space;
     cur_space.max_nodes     = cur_maxsize;
+    // SR.jl condition_mutation_weights!: should_simplify = false also disables the mutation.
+    MutationWeights mutation_weights = opts.mutation_weights;
+    if (!opts.simplify_expressions) mutation_weights.simplify = 0.0;
     const double parsimony = opts.parsimony;
     const double scaling   = opts.adaptive_parsimony_scaling;
     const double tsel_p    = opts.tournament_selection_p;
@@ -959,6 +962,7 @@ bool evolve_island(Island& isl,
             CrossoverChildren pair;
             bool is_crossover = false;
             bool mutated      = true;
+            bool immediate    = false;  // do_nothing / simplify: no evaluation, no test
             // Child construction (parent copy + mutate, or two-child subtree crossover). The
             // crossover branch's parent2 tournament draw is rare (crossover_probability
             // default 0.0259) and is counted within this block, not tournament.
@@ -978,8 +982,9 @@ bool evolve_island(Island& isl,
                 // check_constraints (size and maxdepth); false => step skipped.
                 mutated = mutate_checked(isl.population[parent].tree, child_tree, cur_space,
                                          isl.rng, opts.const_perturb_scale,
-                                         opts.mutation_weights,
-                                         opts.probability_negate_constant);
+                                         mutation_weights,
+                                         opts.probability_negate_constant,
+                                         /*max_attempts=*/10, &immediate);
             }
             RSYM_PROF_END(isl.prof.mutate_sec, isl.prof.mutate_n)
 
@@ -1001,6 +1006,33 @@ bool evolve_island(Island& isl,
             // step (a no-op cycle), rather than injecting a randomized tree.
             if (!mutated)
                 continue;
+
+            // SR.jl return_immediately (Mutate.jl do_nothing / simplify): the child takes its
+            // parent's loss and always replaces the oldest member - no evaluation and no
+            // frequency test. For do_nothing the hall of fame has already seen the parent.
+            // simplify() preserves the value only up to rounding, and the hall of fame
+            // reports its losses to the user, so a changed tree is archived with its own
+            // measured loss; the population keeps the inherited one, as in SR.jl.
+            if (immediate) {
+                const PopMember& p = isl.population[parent];
+                if (!tree_eval_equal(child_tree, p.tree)) {
+                    const double own_loss =
+                        RSYM_TIMED(isl.prof.evolve_sse_sec, isl.prof.evolve_sse_n,
+                                   score_sse(isl, child_tree, *data));
+                    if (std::isfinite(own_loss)) {
+                        PopMember archived{child_tree,
+                                           add_dim_penalty(own_loss, child_tree, da), 0};
+                        archived.complexity = static_cast<int>(child_tree.size());
+                        RSYM_TIMED(isl.prof.hof_sec, isl.prof.hof_n,
+                                   hof_target.update(archived));
+                    }
+                }
+                PopMember child{std::move(child_tree), p.loss, 0};
+                child.complexity = static_cast<int>(child.tree.size());
+                child.birth = isl.next_birth++;
+                isl.population[oldest_index(isl.population)] = std::move(child);
+                continue;
+            }
 
             // Evaluate the child with its INHERITED constants — a single forward pass
             // (sse_current), never an LM fit. This matches SR.jl's next_generation, which

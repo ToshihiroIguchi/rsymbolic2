@@ -546,24 +546,6 @@ void rotate_subtree(std::unique_ptr<PNode>& slot, std::mt19937_64& rng) {
     }
 }
 
-// True iff some node is a valid rotation node (array-side check matching is_valid_rotation,
-// used only to decide whether to offer the rotate mutation).
-bool has_valid_rotation(const Tree& tree) {
-    for (std::size_t i = 0; i < tree.size(); ++i) {
-        const int a = arity(tree[i]);
-        if (a == 0) continue;
-        if (a == 1) {
-            if (arity(tree[i - 1]) > 0) return true;
-        } else {
-            const std::size_t right_end = i - 1;
-            const std::size_t right_start = subtree_start(tree, right_end);
-            const std::size_t left_end = right_start - 1;
-            if (arity(tree[left_end]) > 0 || arity(tree[right_end]) > 0) return true;
-        }
-    }
-    return false;
-}
-
 }  // namespace
 
 bool rotate_tree(Tree& tree, std::mt19937_64& rng) {
@@ -640,41 +622,37 @@ MutationKind choose_mutation(const Tree& tree, const SearchSpace& space,
     const std::size_t n_const = node_indices_of(tree, NodeKind::Constant).size();
     const bool has_const = n_const > 0;
     const bool has_op    = has_operator(tree);
-    const int  room      = space.max_nodes - static_cast<int>(tree.size());
-    const bool can_binary = !space.binary_ops.empty();
-    // add_node (append_random_op / prepend_random_op) and insert_random_op all grow the
-    // tree: a unary op adds 1 node, a binary op adds 2, a macro operator adds
-    // macro_extra_nodes(m). So growth needs a unary alphabet entry that fits in `room`,
-    // or a binary op with two free slots.
-    const bool can_grow   =
-        unary_alphabet_size(space, room, /*primitives_only=*/false) > 0 ||
-        (can_binary && room >= 2);
-    const bool can_add    = can_grow;
-    const bool can_insert = can_grow;
+    // SR.jl zeroes add_node / insert_node only at `complexity >= curmaxsize`. One node below
+    // the cap a binary-only operator set cannot grow, but the kinds keep their weight: the
+    // attempt fails and the step is skipped.
+    const bool can_grow =
+        static_cast<int>(tree.size()) < space.max_nodes &&
+        !(space.unary_ops.empty() && space.binary_ops.empty() && space.macro_ops.empty());
 
-    // Weighted menu over the kinds feasible for this tree (PySR-style MutationWeights).
-    // do_nothing / simplify / randomize are always feasible; the rest depend on the
-    // tree's content and the size cap. Infeasible kinds are simply not offered, so
-    // their weight is redistributed over the feasible ones.
+    // Weighted menu over the kinds whose weight SR.jl's condition_mutation_weights! leaves
+    // non-zero for this tree. The weight of the others is redistributed over these. Note that
+    // rotate_tree is always in the menu: see MutationKind::Rotate in apply_mutation.
     std::vector<std::pair<double, MutationKind>> menu;
     auto offer = [&](bool feasible, double weight, MutationKind kind) {
         if (feasible && weight > 0.0) menu.emplace_back(weight, kind);
     };
     // SR.jl condition_mutate_constant!: scale the mutate_constant weight down on
     // constant-sparse trees, c *= min(8, n_constants)/8 (MutateModule). With one constant
-    // the weight is 1/8 of nominal, reaching full weight only at >= 8 constants.
+    // the weight is 1/8 of nominal, reaching full weight only at >= 8 constants. A tree that
+    // is a single leaf is exempt: condition_mutation_weights! returns before that scaling
+    // (Mutate.jl:99-111), so a lone constant keeps the nominal weight.
     const double mutate_constant_w =
-        weights.mutate_constant *
-        (std::min<std::size_t>(8, n_const) / 8.0);
+        has_op ? weights.mutate_constant * (std::min<std::size_t>(8, n_const) / 8.0)
+               : weights.mutate_constant;
     offer(has_const,         mutate_constant_w,       MutationKind::Constant);
     offer(has_op,            weights.mutate_operator, MutationKind::Operator);
     offer(has_binary(tree),  weights.swap_operands,   MutationKind::Swap);
-    offer(has_valid_rotation(tree), weights.rotate_tree, MutationKind::Rotate);
-    offer(can_add,           weights.add_node,        MutationKind::Add);
-    offer(can_insert,        weights.insert_node,     MutationKind::Insert);
+    offer(true,              weights.rotate_tree,     MutationKind::Rotate);
+    offer(can_grow,          weights.add_node,        MutationKind::Add);
+    offer(can_grow,          weights.insert_node,     MutationKind::Insert);
     offer(has_op,            weights.delete_node,     MutationKind::Delete);
     offer(true,              weights.do_nothing,      MutationKind::DoNothing);
-    offer(true,              weights.simplify,        MutationKind::Simplify);
+    offer(has_op,            weights.simplify,        MutationKind::Simplify);
     offer(true,              weights.randomize,       MutationKind::Randomize);
 
     double total = 0.0;
@@ -704,7 +682,10 @@ bool apply_mutation(MutationKind choice, Tree& tree, const SearchSpace& space,
             break;
         case MutationKind::Operator: ok = mutate_operator(tree, space, rng);   break;
         case MutationKind::Swap:     ok = swap_operands(tree, rng);            break;
-        case MutationKind::Rotate:   ok = rotate_tree(tree, rng);              break;
+        // SR.jl randomly_rotate_tree! returns the tree unchanged when no node can be rotated,
+        // and next_generation treats that as a successful mutation: the copy is evaluated,
+        // passes the frequency test (same complexity) and replaces the oldest member.
+        case MutationKind::Rotate:   rotate_tree(tree, rng); ok = true;        break;
         // SR.jl add_node dispatch: 50% append (grow a leaf), 50% prepend (wrap the root).
         case MutationKind::Add:
             ok = uniform01(rng) < 0.5 ? append_random_op(tree, space, rng)
@@ -736,7 +717,7 @@ bool mutate(Tree& tree, const SearchSpace& space, std::mt19937_64& rng,
 bool mutate_checked(const Tree& parent, Tree& child, const SearchSpace& space,
                     std::mt19937_64& rng, double const_perturb_scale,
                     const MutationWeights& weights, double probability_negate_constant,
-                    int max_attempts) {
+                    int max_attempts, bool* returned_immediately) {
     // SR.jl next_generation (Mutate.jl:150-205): the mutation kind is sampled ONCE, then up
     // to max_attempts times the parent is re-copied, the SAME kind re-applied (consuming RNG
     // again) and check_constraints run, until a child passes. do_nothing and simplify are
@@ -744,6 +725,7 @@ bool mutate_checked(const Tree& parent, Tree& child, const SearchSpace& space,
     const MutationKind choice = choose_mutation(parent, space, rng, weights);
     const bool immediate =
         choice == MutationKind::DoNothing || choice == MutationKind::Simplify;
+    if (returned_immediately) *returned_immediately = immediate;
     for (int attempt = 0; attempt < max_attempts; ++attempt) {
         child = parent;
         if (!apply_mutation(choice, child, space, rng, const_perturb_scale,

@@ -63,6 +63,9 @@ To close or to justify as implementation, per CLAUDE.md.
 | 15 | Tournament sampling | **Closed** (2026-12-27, `docs/93` fix 2): distinct members (`Population.jl:104`, `replace=false`); previously drawn with replacement |
 | 16 | Birth after constant optimisation | **Closed** (2026-12-27, `docs/93` fix 3): a strictly improving optimisation makes the member the youngest (`ConstantOptimization.jl:87-93`); previously the birth stamp never changed |
 | 17 | Frequency statistics | **Closed** (2026-12-27, `docs/93` fix 5): one histogram shared by all populations, counting population members once per iteration, snapshot fixed for the iteration, initial populations not counted (`SymbolicRegression.jl:908, 983, 1113`). Previously per island, per accepted child and initial member, renormalised every generation. Residual: rsymbolic2 counts all populations at one synchronous epoch boundary and moves the window once there, where SR.jl does both per population asynchronously |
+| 18 | `simplify` / `do_nothing` acceptance | **Closed** (2026-12-29, `docs/95`): both are `return_immediately` in SR.jl (parent's loss, no evaluation, no frequency test); previously re-scored and tested. The `simplify` weight is now also 0 for a single leaf and when `simplify = FALSE` |
+| 19 | `mutate_constant` weight of a lone constant | **Closed** (2026-12-29, `docs/95`): the `min(8, n)/8` scaling does not apply to a single-leaf tree; previously 1/8 |
+| 20 | `rotate_tree` without a valid rotation; growth weight one below the cap | **Closed** (2026-12-29, `docs/95` §3): SR.jl keeps the `rotate_tree` weight and accepts the unchanged tree as a successful mutation, and zeroes `add_node`/`insert_node` only at `complexity >= curmaxsize`; previously the kinds were not offered and their weight was redistributed (the growth case only with binary-only operator sets) |
 
 ## C. PySR features absent in rsymbolic2 (all default-OFF in PySR — no parity violation today)
 
